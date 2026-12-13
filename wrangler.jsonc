@@ -1,0 +1,42 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "central-contas-fb",
+  "main": "src/index.js",
+  "compatibility_date": "2025-10-01",
+
+  // Todo pedido passa primeiro pelo Worker, que confere o login do Cloudflare Access
+  // antes de entregar a página ou os dados.
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "central-contas-fb",
+      "database_id": "08a9e703-0b94-426c-8df7-e11b754d4549",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  "vars": {
+    // Team domain do Cloudflare Access (Zero Trust > Settings)
+    "ACCESS_TEAM_DOMAIN": "zivo-agents.cloudflareaccess.com",
+    // "AUD tag" da aplicação do Access (Worker > Access > Application values)
+    "ACCESS_AUD": "6308dd980dd06ff3bc4fa57ae9b9622b3c40debbe8df6cb979d33ca0065cf969",
+    // Opcional: lista de e-mails permitidos, separados por vírgula (segunda barreira além do Access)
+    "ADMIN_EMAILS": ""
+  },
+
+  // A chave de criptografia das senhas NÃO fica aqui. Ela é um secret:
+  //   npx wrangler secret put ENCRYPTION_KEY
+
+  // Verifica as contas de anúncio na Meta a cada 10 minutos e manda os alertas no Telegram.
+  "triggers": { "crons": ["*/10 * * * *"] },
+
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": true }
+}
