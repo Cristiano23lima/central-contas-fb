@@ -13,6 +13,7 @@ import {
   sendTelegram,
   describeAd
 } from './monitor.js';
+import { handleWarmup } from './warmup.js';
 import {
   createDolphinProfile,
   updateDolphinProfile,
@@ -48,7 +49,10 @@ const TEXT_FIELDS = {
   owner: 120,
   page: 200,
   spend_limit: 60,
-  notes: 5000
+  notes: 5000,
+  page_name: 200,
+  page_category: 120,
+  bm_name: 200
 };
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -69,7 +73,7 @@ const ACCOUNT_COLUMNS = `
   a.id, a.code, a.name, a.status, a.fb_email, a.mail_provider, a.mail_address, a.phone, a.twofa,
   a.supplier_url, a.supplier, a.price_cents, a.bm, a.proxy, a.browser_profile, a.owner, a.page,
   a.ad_accounts, a.spend_limit, a.notes, a.warm_start, a.last_check, a.created_at, a.updated_at,
-  a.dolphin_profile_id,
+  a.dolphin_profile_id, a.page_name, a.page_category, a.bm_name,
   (a.fb_pass_enc IS NOT NULL) AS has_fb_pass,
   (a.mail_pass_enc IS NOT NULL) AS has_mail_pass,
   (SELECT MAX(h.at) FROM status_history h WHERE h.account_id = a.id AND h.to_status = 'bloqueada') AS blocked_at,
@@ -703,6 +707,8 @@ async function handleApi(request, env, user, url) {
     if (!ct.startsWith('application/json')) throw new HttpError(415, 'Envie os dados em JSON');
   }
 
+  if (path.startsWith('/api/warmup/')) return handleWarmup(request, env, user, url);
+
   if (path === '/api/me' && method === 'GET') return json({ email: user });
   if (path === '/api/accounts' && method === 'GET') return listAccounts(env);
   if (path === '/api/accounts' && method === 'POST') return createAccount(request, env, user);
@@ -763,6 +769,17 @@ export default {
       return isApi
         ? json({ error: 'Não autenticado' }, 401)
         : messagePage(403, 'Acesso negado', 'Entre pelo Cloudflare Access com um e-mail de administrador.');
+    }
+
+    // Agent warmup routes bypass Cloudflare Access — they use their own token
+    if (url.pathname.startsWith('/api/warmup/agent/')) {
+      try {
+        return await handleWarmup(request, env, null, url);
+      } catch (e) {
+        if (e instanceof HttpError) return json({ error: e.message }, e.status);
+        console.error('warmup-agent', e);
+        return json({ error: 'Erro interno' }, 500);
+      }
     }
 
     if (isApi) {

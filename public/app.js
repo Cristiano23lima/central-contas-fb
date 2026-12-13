@@ -78,6 +78,11 @@ const S = {
   auditLoaded: false,
   integ: null,
   integErr: '',
+  warmupPlans: [],
+  warmupLoaded: false,
+  agentOnline: false,
+  agentLastHB: null,
+  warmModal: null,
   onlyProblems: false,
   tgToken: '',
   tgChats: null,
@@ -518,6 +523,7 @@ function renderSide() {
   <nav class="nav-list" aria-label="Seções">
     ${navBtn('contas', ICON.users, 'Contas', S.accounts.length)}
     ${navBtn('fornecedores', ICON.chart, 'Fornecedores')}
+    ${navBtn('aquecimento', ICON.bulb, 'Aquecimento')}
     ${navBtn('auditoria', ICON.clock, 'Auditoria')}
     ${navBtn('integracoes', ICON.plug, 'Integrações')}
   </nav>
@@ -743,6 +749,8 @@ function renderDrawer(now) {
     ${!a.dolphin_profile_id ? `<button class="btn" type="button" data-act="dolphin-create" data-id="${a.id}" style="align-self:flex-start" ${S.busy ? 'disabled' : ''}>${busyTxt('dolphin-create', 'Criar perfil no Dolphin', 'Criando…')}</button>` : ''}
   </div>
 
+  ${renderDrawerWarmup(a)}
+
   <div class="sec">
     <div class="cap-row"><h3 class="cap">Contas de anúncio (Meta)</h3><span>Atualiza a cada 10 min</span></div>
     ${
@@ -780,6 +788,242 @@ function renderDrawer(now) {
   <div class="sec"><h3 class="cap">Histórico de status</h3><ol class="hist">${hist}</ol></div>
   <div class="sec"><h3 class="cap">Uso das senhas</h3>${d ? access : '<span class="muted">Carregando…</span>'}</div>
 </aside>`;
+}
+
+// ---------------------------------------------------------------- aquecimento
+
+async function loadWarmupPlans() {
+  try {
+    const d = await api('/api/warmup/plans');
+    S.warmupPlans = d.plans;
+    S.warmupLoaded = true;
+  } catch { /* ok */ }
+}
+
+async function loadAgentStatus() {
+  try {
+    const d = await api('/api/warmup/agent-status');
+    S.agentOnline = d.online;
+    S.agentLastHB = d.last_heartbeat;
+  } catch { /* ok */ }
+}
+
+function planForAccount(accountId) {
+  return S.warmupPlans.find(p => p.account_id === accountId && ['pending', 'running', 'paused'].includes(p.status));
+}
+
+function donePlanForAccount(accountId) {
+  return S.warmupPlans.find(p => p.account_id === accountId && p.status === 'done');
+}
+
+const PHASE_LABELS = {
+  warm_profile: 'Perfil',
+  create_page: 'Criar Página',
+  warm_page: 'Aquecer Página',
+  create_bm: 'Criar BM',
+  done: 'Concluído'
+};
+
+function renderDrawerWarmup(a) {
+  const plan = planForAccount(a.id);
+  const done = donePlanForAccount(a.id);
+  let body;
+  if (plan) {
+    const phaseLbl = PHASE_LABELS[plan.phase] || plan.phase;
+    const pct = plan.day_total ? Math.round((plan.day_current / plan.day_total) * 100) : 0;
+    const statusLbl = plan.status === 'paused' ? ' (pausado)' : '';
+    body = `<div class="warm-progress">
+      <div class="warm-info">
+        <strong>Fase: ${esc(phaseLbl)}${statusLbl}</strong>
+        <span>Dia ${plan.day_current}/${plan.day_total} · Sessão ${plan.sessions_today}/${plan.sessions_per_day}</span>
+        ${plan.current_step ? `<small>${esc(plan.current_step)}</small>` : ''}
+        ${plan.next_session_at ? `<small>Próxima sessão: ${fmtDT(plan.next_session_at)}</small>` : ''}
+      </div>
+      <div class="warm-bar"><div class="warm-fill" style="width:${pct}%"></div></div>
+      <div class="warm-phases">
+        ${['warm_profile', 'create_page', 'warm_page', 'create_bm'].map(ph => {
+          const active = plan.phase === ph ? 'active' : '';
+          const doneC = phaseOrder(plan.phase) > phaseOrder(ph) ? 'done' : '';
+          return `<span class="warm-phase ${active} ${doneC}">${esc(PHASE_LABELS[ph])}</span>`;
+        }).join('')}
+      </div>
+      <div class="row-actions" style="margin-top:8px">
+        ${plan.status === 'paused'
+          ? `<button class="btn pri" type="button" data-act="warm-resume" data-id="${plan.id}" ${S.busy ? 'disabled' : ''}>Retomar</button>`
+          : `<button class="btn" type="button" data-act="warm-pause" data-id="${plan.id}" ${S.busy ? 'disabled' : ''}>Pausar</button>`}
+        <button class="btn" type="button" data-act="warm-cancel" data-id="${plan.id}" ${S.busy ? 'disabled' : ''}>Cancelar</button>
+      </div>
+    </div>`;
+  } else if (done) {
+    body = `<p class="ok-line">${ICON.check}<span>Pronto para anunciar · concluído em ${fmtDate(done.finished_at)}</span></p>`;
+  } else {
+    body = `<button class="btn pri" type="button" data-act="warm-start" data-id="${a.id}" ${S.busy || !a.dolphin_profile_id ? 'disabled' : ''}>${ICON.bulb}Iniciar aquecimento</button>
+    ${!a.dolphin_profile_id ? '<small class="muted">Crie o perfil no Dolphin antes</small>' : ''}`;
+  }
+  return `<div class="sec">
+    <h3 class="cap">Aquecimento</h3>
+    ${body}
+  </div>`;
+}
+
+function phaseOrder(phase) {
+  return { warm_profile: 0, create_page: 1, warm_page: 2, create_bm: 3, done: 4 }[phase] || 0;
+}
+
+function openWarmModal(accountId) {
+  const a = S.accounts.find(x => x.id === accountId);
+  if (!a) return;
+  S.warmModal = {
+    account_id: accountId,
+    day_total: 7,
+    sessions_per_day: 2,
+    session_duration: '30-45',
+    interval_hours: 4,
+    page_name: a.page_name || '',
+    page_category: a.page_category || '',
+    bm_name: a.bm_name || a.bm || '',
+    err: '',
+    saving: false
+  };
+  render();
+}
+
+async function saveWarmup() {
+  const m = S.warmModal;
+  if (!m || m.saving) return;
+  const minMax = { '15-30': [900000, 1800000], '30-45': [1800000, 2700000], '45-60': [2700000, 3600000] };
+  const [minMs, maxMs] = minMax[m.session_duration] || [1800000, 2700000];
+
+  m.saving = true;
+  m.err = '';
+  render();
+  try {
+    await api('/api/warmup/plans', {
+      method: 'POST',
+      body: {
+        account_id: m.account_id,
+        day_total: m.day_total,
+        sessions_per_day: m.sessions_per_day,
+        session_min_ms: minMs,
+        session_max_ms: maxMs,
+        interval_hours: m.interval_hours,
+        page_name: m.page_name || null,
+        page_category: m.page_category || null,
+        bm_name: m.bm_name || null
+      }
+    });
+    // save page/bm fields to account too
+    if (m.page_name || m.page_category || m.bm_name) {
+      await api(`/api/accounts/${m.account_id}`, {
+        method: 'PATCH',
+        body: { page_name: m.page_name || null, page_category: m.page_category || null, bm_name: m.bm_name || null }
+      }).catch(() => {});
+    }
+    S.warmModal = null;
+    await Promise.all([loadWarmupPlans(), loadAccounts()]);
+    render();
+    toast('Aquecimento iniciado');
+  } catch (e) {
+    m.saving = false;
+    m.err = e.message;
+    render();
+  }
+}
+
+function renderWarmModal() {
+  const m = S.warmModal;
+  if (!m) return '';
+  const a = S.accounts.find(x => x.id === m.account_id);
+  const opt = (v, label, cur) => `<option value="${esc(v)}" ${String(v) === String(cur) ? 'selected' : ''}>${esc(label)}</option>`;
+  const presets = { 7: 'Perfil 1-4, Página 5-6, BM 7', 14: 'Perfil 1-7, Página 8-12, BM 13-14', 21: 'Perfil 1-10, Página 11-18, BM 19-21' };
+  return `<div class="overlay"><form class="dialog" id="warm-form" aria-label="Iniciar aquecimento" novalidate>
+  <div class="dialog-head"><div><h2>Iniciar aquecimento</h2><p>${a ? `${esc(a.code)} · ${esc(a.name)}` : ''}</p></div>
+    <button class="ib" type="button" data-act="warm-close" aria-label="Fechar">${ICON.x}</button></div>
+  <div class="form-grid">
+    <label class="fld">Cronograma<select class="in" data-wf="day_total">${opt(7, '7 dias (padrão)', m.day_total)}${opt(14, '14 dias (recomendado)', m.day_total)}${opt(21, '21 dias (seguro)', m.day_total)}</select></label>
+    <label class="fld">Sessões/dia<select class="in" data-wf="sessions_per_day">${opt(1, '1', m.sessions_per_day)}${opt(2, '2 (recomendado)', m.sessions_per_day)}${opt(3, '3', m.sessions_per_day)}</select></label>
+    <label class="fld">Duração<select class="in" data-wf="session_duration">${opt('15-30', '15-30 min', m.session_duration)}${opt('30-45', '30-45 min (recomendado)', m.session_duration)}${opt('45-60', '45-60 min', m.session_duration)}</select></label>
+    <label class="fld">Intervalo entre sessões<select class="in" data-wf="interval_hours">${[2, 3, 4, 5, 6, 8].map(h => opt(h, `${h} horas`, m.interval_hours)).join('')}</select></label>
+    <span class="grp-h">Dados da página e BM</span>
+    <label class="fld">Nome da página<input class="in" data-wf="page_name" value="${esc(m.page_name)}" placeholder="Ex.: Restaurante do João"></label>
+    <label class="fld">Categoria<input class="in" data-wf="page_category" value="${esc(m.page_category)}" placeholder="Ex.: Restaurante, Loja Online"></label>
+    <label class="fld">Nome do BM<input class="in" data-wf="bm_name" value="${esc(m.bm_name)}" placeholder="Ex.: Agência XYZ"></label>
+    <div class="full" style="background:var(--bg);border-radius:8px;padding:12px;font-size:13px;color:var(--muted)">
+      <strong style="color:var(--text)">Cronograma:</strong> ${esc(presets[m.day_total] || '')}
+    </div>
+    ${m.err ? `<p class="form-err" role="alert">${esc(m.err)}</p>` : ''}
+  </div>
+  <div class="dialog-foot"><button class="btn" type="button" data-act="warm-close">Cancelar</button>
+    <button class="btn pri" type="submit" ${m.saving ? 'disabled' : ''}>${m.saving ? 'Iniciando…' : 'Iniciar aquecimento'}</button></div>
+</form></div>`;
+}
+
+function renderAquecimento() {
+  if (!S.warmupLoaded) {
+    loadWarmupPlans().then(() => render());
+    loadAgentStatus().then(() => render());
+    return '<header class="page-head"><div><h1>Aquecimento</h1></div></header><div class="card empty">Carregando…</div>';
+  }
+  const active = S.warmupPlans.filter(p => ['pending', 'running'].includes(p.status));
+  const paused = S.warmupPlans.filter(p => p.status === 'paused');
+  const done = S.warmupPlans.filter(p => p.status === 'done');
+  const failed = S.warmupPlans.filter(p => p.status === 'failed');
+
+  const planRow = (p) => {
+    const phaseLbl = PHASE_LABELS[p.phase] || p.phase;
+    const pct = p.day_total ? Math.round((p.day_current / p.day_total) * 100) : 0;
+    return `<tr>
+      <td><button class="lnk" type="button" data-act="open" data-id="${p.account_id}">${esc(p.account_code || '?')} · ${esc(p.account_name || '—')}</button></td>
+      <td>${esc(phaseLbl)}</td>
+      <td>Dia ${p.day_current}/${p.day_total}</td>
+      <td><div class="warm-bar sm"><div class="warm-fill" style="width:${pct}%"></div></div></td>
+      <td>${p.current_step ? esc(p.current_step) : p.status === 'paused' ? 'Pausado' : '—'}</td>
+      <td>${p.next_session_at ? fmtDT(p.next_session_at) : '—'}</td>
+      <td class="row-actions">
+        ${p.status === 'paused'
+          ? `<button class="btn" type="button" data-act="warm-resume" data-id="${p.id}" ${S.busy ? 'disabled' : ''}>Retomar</button>`
+          : `<button class="btn" type="button" data-act="warm-pause" data-id="${p.id}" ${S.busy ? 'disabled' : ''}>Pausar</button>`}
+        <button class="btn" type="button" data-act="warm-cancel" data-id="${p.id}" ${S.busy ? 'disabled' : ''}>Cancelar</button>
+      </td>
+    </tr>`;
+  };
+
+  return `<header class="page-head"><div><h1>Aquecimento</h1>
+    <p>Aquecimento automatizado de perfis via Dolphin Anty. ${active.length} ativo${active.length !== 1 ? 's' : ''}, ${paused.length} pausado${paused.length !== 1 ? 's' : ''}, ${done.length} concluído${done.length !== 1 ? 's' : ''}.</p></div>
+    <div class="head-actions">
+      <span class="${S.agentOnline ? 'good' : 'late'}">${S.agentOnline ? 'Agente online' : 'Agente offline'}${S.agentLastHB ? ` · ${agoShort(S.agentLastHB)}` : ''}</span>
+      <button class="btn" type="button" data-act="warm-refresh" ${S.busy ? 'disabled' : ''}>${ICON.refresh}Atualizar</button>
+    </div></header>
+  ${active.length || paused.length ? `<section class="card" aria-label="Planos ativos">
+    <div class="card-head"><div><h2>Ativos</h2></div></div>
+    <div class="tbl"><table class="t">
+      <thead><tr><th>Conta</th><th>Fase</th><th>Progresso</th><th style="width:15%"></th><th>Passo</th><th>Próxima</th><th>Ações</th></tr></thead>
+      <tbody>${[...active, ...paused].map(planRow).join('')}</tbody>
+    </table></div>
+  </section>` : '<div class="card empty">Nenhum aquecimento ativo. Inicie um pela tela de detalhes de uma conta.</div>'}
+  ${failed.length ? `<section class="card" aria-label="Falhas">
+    <div class="card-head"><div><h2>Com falha</h2></div></div>
+    <div class="tbl"><table class="t">
+      <thead><tr><th>Conta</th><th>Fase</th><th>Erro</th><th>Quando</th></tr></thead>
+      <tbody>${failed.map(p => `<tr>
+        <td><button class="lnk" type="button" data-act="open" data-id="${p.account_id}">${esc(p.account_code || '?')}</button></td>
+        <td>${esc(PHASE_LABELS[p.phase] || p.phase)}</td>
+        <td class="late">${esc(p.error || 'Erro desconhecido')}</td>
+        <td>${fmtDT(p.finished_at || p.created_at)}</td>
+      </tr>`).join('')}</tbody>
+    </table></div>
+  </section>` : ''}
+  ${done.length ? `<section class="card" aria-label="Concluídos">
+    <div class="card-head"><div><h2>Concluídos</h2></div></div>
+    <div class="tbl"><table class="t">
+      <thead><tr><th>Conta</th><th>Duração</th><th>Concluído em</th></tr></thead>
+      <tbody>${done.slice(0, 50).map(p => `<tr>
+        <td><button class="lnk" type="button" data-act="open" data-id="${p.account_id}">${esc(p.account_code || '?')} · ${esc(p.account_name || '—')}</button></td>
+        <td>${p.day_total} dias</td>
+        <td>${fmtDate(p.finished_at)}</td>
+      </tr>`).join('')}</tbody>
+    </table></div>
+  </section>` : ''}`;
 }
 
 function renderContas(now) {
@@ -1001,7 +1245,7 @@ async function integAction(key, fn, okMsg, after) {
   try {
     const r = await fn();
     if (okMsg) toast(typeof okMsg === 'function' ? okMsg(r) : okMsg);
-    await Promise.all([loadIntegrations(), after ? after() : null]);
+    await Promise.all([loadIntegrations(), after ? after(r) : null]);
   } catch (e) {
     toast(e.message);
   } finally {
@@ -1130,6 +1374,26 @@ function renderDolphinCard(I) {
   </section>`;
 }
 
+function renderAgentCard() {
+  return `<section class="card" aria-label="Agente de aquecimento">
+    <div class="card-head"><div><h2>Agente de aquecimento</h2><p>Roda ao lado do Dolphin Anty, aquece os perfis automaticamente.</p></div></div>
+    <div class="card-body">
+      <p class="${S.agentOnline ? 'ok-line' : ''}">${S.agentOnline ? ICON.check : ''}<span>${S.agentOnline ? 'Agente online' : 'Agente offline'}${S.agentLastHB ? ` · último sinal ${agoShort(S.agentLastHB)}` : ''}</span></p>
+      <div class="row-actions">
+        <button class="btn pri" type="button" data-act="agent-token" ${S.busy ? 'disabled' : ''}>${busyTxt('agent-token', 'Gerar novo token', 'Gerando…')}</button>
+      </div>
+      <details class="howto-box"><summary>Como rodar o agente</summary>
+        <ol class="howto">
+          <li>Instale o <strong>Node.js 20+</strong> na máquina onde o Dolphin Anty está aberto.</li>
+          <li>Clone o projeto e instale: <code>npm install</code> e <code>npm install puppeteer-core</code></li>
+          <li>Copie <code>agent/.env.example</code> para <code>agent/.env</code> e preencha o token gerado acima.</li>
+          <li>Rode: <code>npm run warm</code></li>
+        </ol>
+      </details>
+    </div>
+  </section>`;
+}
+
 function renderAdCard(I) {
   const all = I.ad_accounts;
   const count = (lvl) => all.filter((x) => x.status_level === lvl).length;
@@ -1217,7 +1481,7 @@ function renderIntegracoes() {
     ${stepItem(2, hasTg, 'Conectar o Telegram', hasTg ? `Alertas em ${esc(I.telegram.chat_title)}` : 'Crie o bot e escolha o grupo')}
     ${stepItem(3, linked > 0, 'Vincular aos perfis', I.ad_accounts.length ? `${linked} de ${I.ad_accounts.length} contas de anúncio vinculadas` : 'Depois de conectar a Meta')}
   </ol>
-  <div class="integ-grid">${renderMetaCard(I)}${renderTelegramCard(I)}${renderDolphinCard(I)}</div>
+  <div class="integ-grid">${renderMetaCard(I)}${renderTelegramCard(I)}${renderDolphinCard(I)}${renderAgentCard()}</div>
   ${renderAdCard(I)}
   ${renderAlertsCard(I)}`;
 }
@@ -1359,11 +1623,12 @@ function render() {
   if (S.loading) main = '<p class="boot">Carregando…</p>';
   else if (S.error) main = `<div class="card empty"><strong>Não foi possível carregar.</strong><span>${esc(S.error)}</span></div>`;
   else if (S.view === 'fornecedores') main = renderFornecedores();
+  else if (S.view === 'aquecimento') main = renderAquecimento();
   else if (S.view === 'auditoria') main = renderAuditoria();
   else if (S.view === 'integracoes') main = renderIntegracoes();
   else main = renderContas(now);
 
-  app.innerHTML = `<div class="shell">${renderSide()}<main class="main">${main}</main></div>${renderModal()}${renderMetaModal()}`;
+  app.innerHTML = `<div class="shell">${renderSide()}<main class="main">${main}</main></div>${renderModal()}${renderMetaModal()}${renderWarmModal()}`;
 
   if (key) {
     const el = app.querySelector(`[data-k="${CSS.escape(key)}"]`);
@@ -1392,6 +1657,11 @@ const ACTIONS = {
     if (S.view === 'integracoes') {
       S.tgChats = null;
       loadIntegrations();
+    }
+    if (S.view === 'aquecimento') {
+      S.warmupLoaded = false;
+      loadWarmupPlans().then(() => render());
+      loadAgentStatus().then(() => render());
     }
     render();
     window.scrollTo(0, 0);
@@ -1539,6 +1809,31 @@ const ACTIONS = {
       'Perfil criado no Dolphin',
       async () => { if (S.openId === id) await loadDetail(id); await loadAccounts(); }
     );
+  },
+  'warm-start': (el) => openWarmModal(Number(el.dataset.id)),
+  'warm-close': () => { S.warmModal = null; render(); },
+  'warm-pause': (el) => integAction('warm-pause', () => api(`/api/warmup/plans/${el.dataset.id}/pause`, { method: 'POST', body: {} }), 'Aquecimento pausado', loadWarmupPlans),
+  'warm-resume': (el) => integAction('warm-resume', () => api(`/api/warmup/plans/${el.dataset.id}/resume`, { method: 'POST', body: {} }), 'Aquecimento retomado', loadWarmupPlans),
+  'warm-cancel': (el) => {
+    if (!window.confirm('Cancelar este aquecimento? Ele não pode ser retomado depois.')) return;
+    integAction('warm-cancel', () => api(`/api/warmup/plans/${el.dataset.id}/cancel`, { method: 'POST', body: {} }), 'Aquecimento cancelado', loadWarmupPlans);
+  },
+  'warm-refresh': () => {
+    S.warmupLoaded = false;
+    render();
+    Promise.all([loadWarmupPlans(), loadAgentStatus()]).then(() => render());
+  },
+  'agent-token': () => {
+    if (!window.confirm('Gerar um novo token? O anterior será invalidado.')) return;
+    integAction(
+      'agent-token',
+      () => api('/api/warmup/agent-token', { method: 'POST', body: {} }),
+      null,
+      (r) => {
+        if (r && r.token) window.prompt('Copie o token abaixo e cole no .env do agente:', r.token);
+        loadAgentStatus().then(() => render());
+      }
+    );
   }
 };
 
@@ -1574,6 +1869,9 @@ document.addEventListener('input', (ev) => {
     S.dolphinToken = el.value;
   } else if (el.dataset.mf && S.metaModal) {
     S.metaModal[el.dataset.mf] = el.value;
+  } else if (el.dataset.wf && S.warmModal) {
+    const v = el.value;
+    S.warmModal[el.dataset.wf] = ['day_total', 'sessions_per_day', 'interval_hours'].includes(el.dataset.wf) ? Number(v) : v;
   } else if (el.dataset.inline) {
     S.drafts[el.dataset.inline] = el.value;
   } else if (el.dataset.f && S.modal && el.type !== 'checkbox') {
@@ -1648,6 +1946,9 @@ document.addEventListener('submit', (ev) => {
   } else if (ev.target.id === 'meta-form') {
     ev.preventDefault();
     saveMeta();
+  } else if (ev.target.id === 'warm-form') {
+    ev.preventDefault();
+    saveWarmup();
   }
 });
 
@@ -1655,7 +1956,7 @@ document.addEventListener('submit', (ev) => {
 
 (async function init() {
   try {
-    const [me] = await Promise.all([api('/api/me'), loadAccounts()]);
+    const [me] = await Promise.all([api('/api/me'), loadAccounts(), loadWarmupPlans()]);
     S.me = me.email;
   } catch (e) {
     S.error = e.message;

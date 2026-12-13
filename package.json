@@ -11,9 +11,17 @@
     "seed:local": "node scripts/seed-local.mjs",
     "gen:key": "node -e \"console.log(require('node:crypto').randomBytes(32).toString('base64'))\"",
     "test": "node --test \"test/*.test.js\"",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "warm": "node --env-file=agent/.env agent/warm.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.173.1"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261208.1": true
+  },
+  "dependencies": {
+    "puppeteer-core": "^26.1.0"
   }
 }
