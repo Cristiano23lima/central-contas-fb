@@ -7,3 +7,7 @@ DEV_BYPASS_EMAIL=voce@suaempresa.com.br
 # Chave de teste local. Gere outra com: npm run gen:key
 # Em produção use uma chave diferente, cadastrada com: npx wrangler secret put ENCRYPTION_KEY
 ENCRYPTION_KEY=
+
+# Token do Dolphin Anty (opcional para dev local).
+# Em produção, configure pelo painel em Integrações → Dolphin Anty.
+# DOLPHIN_API_TOKEN=

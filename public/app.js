@@ -83,7 +83,8 @@ const S = {
   tgChats: null,
   metaModal: null,
   busy: '',
-  adPage: 0
+  adPage: 0,
+  dolphinToken: ''
 };
 
 const app = document.getElementById('app');
@@ -482,7 +483,8 @@ async function saveForm() {
     S.drafts = {};
     clearReveal();
     render();
-    toast(m.mode === 'new' ? `Conta ${d.account.code} cadastrada` : 'Alterações salvas');
+    if (d.dolphin_error) toast(`Conta criada, mas o Dolphin falhou: ${d.dolphin_error}`);
+    else toast(m.mode === 'new' ? `Conta ${d.account.code} cadastrada` : 'Alterações salvas');
   } catch (e) {
     m.saving = false;
     m.err = e.message;
@@ -730,11 +732,15 @@ function renderDrawer(now) {
     <dl class="dl">
       <dt>Proxy</dt><dd>${esc(a.proxy || '—')}</dd>
       <dt>Navegador</dt><dd>${esc(a.browser_profile || '—')}</dd>
+      <dt>Dolphin</dt><dd>${a.dolphin_profile_id
+        ? `<span class="good">Perfil ${esc(a.dolphin_profile_id)}</span>`
+        : '<span class="muted">Sem perfil</span>'}</dd>
       <dt>Telefone</dt><dd>${esc(a.phone || '—')}</dd>
       <dt>2FA</dt><dd><span class="${a.twofa ? '' : 'late'}">${a.twofa ? 'Ativo' : 'Pendente'}</span></dd>
       <dt>Verificada</dt><dd><span class="${isLate(a, now) ? 'late' : ''}">${esc(ago(a.last_check || a.created_at))} · ${fmtDT(a.last_check || a.created_at)}</span></dd>
     </dl>
     <button class="btn" type="button" data-act="check" style="align-self:flex-start">${ICON.check}Marcar como verificada agora</button>
+    ${!a.dolphin_profile_id ? `<button class="btn" type="button" data-act="dolphin-create" data-id="${a.id}" style="align-self:flex-start" ${S.busy ? 'disabled' : ''}>${busyTxt('dolphin-create', 'Criar perfil no Dolphin', 'Criando…')}</button>` : ''}
   </div>
 
   <div class="sec">
@@ -1095,6 +1101,35 @@ function renderMetaCard(I) {
   </section>`;
 }
 
+function renderDolphinCard(I) {
+  const d = I.dolphin || {};
+  let body;
+  if (!d.configured) {
+    body = `<ol class="howto">
+        <li>No Dolphin Anty, vá em <strong>Configurações → API</strong>.</li>
+        <li>Crie um token e cole aqui:</li>
+      </ol>
+      <div class="inline-form">
+        <label class="fld grow">Token da API<input class="in mono" type="password" data-k="dolphin-token" data-model="dolphinToken" value="${esc(S.dolphinToken)}" autocomplete="off" spellcheck="false" placeholder="eyJ…"></label>
+        <button class="btn pri" type="button" data-act="dolphin-save" ${S.busy ? 'disabled' : ''}>${busyTxt('dolphin-save', 'Salvar token', 'Verificando…')}</button>
+      </div>`;
+  } else {
+    body = `<p class="ok-line">${ICON.check}<span>Dolphin Anty conectado. Perfis são criados automaticamente ao cadastrar contas.</span></p>
+      <div class="row-actions">
+        <button class="btn" type="button" data-act="dolphin-test" ${S.busy ? 'disabled' : ''}>${ICON.send}${busyTxt('dolphin-test', 'Testar conexão', 'Testando…')}</button>
+        <button class="btn" type="button" data-act="dolphin-remove" ${S.busy ? 'disabled' : ''}>Desconectar</button>
+      </div>
+      <div class="toggles">
+        <label class="toggle"><input type="checkbox" data-dolphin-setting="auto_create" ${d.auto_create ? 'checked' : ''} ${S.busy ? 'disabled' : ''}>
+          <span><strong>Criar perfil no Dolphin automaticamente</strong><small>Ao cadastrar uma nova conta, cria o perfil no navegador com as tags (código, nome, status, BM, responsável, fornecedor) e o proxy.</small></span></label>
+      </div>`;
+  }
+  return `<section class="card" aria-label="Dolphin Anty">
+    <div class="card-head"><div><h2>Dolphin Anty</h2><p>Cria um perfil de navegador para cada conta, com tags e proxy.</p></div></div>
+    <div class="card-body">${body}</div>
+  </section>`;
+}
+
 function renderAdCard(I) {
   const all = I.ad_accounts;
   const count = (lvl) => all.filter((x) => x.status_level === lvl).length;
@@ -1182,7 +1217,7 @@ function renderIntegracoes() {
     ${stepItem(2, hasTg, 'Conectar o Telegram', hasTg ? `Alertas em ${esc(I.telegram.chat_title)}` : 'Crie o bot e escolha o grupo')}
     ${stepItem(3, linked > 0, 'Vincular aos perfis', I.ad_accounts.length ? `${linked} de ${I.ad_accounts.length} contas de anúncio vinculadas` : 'Depois de conectar a Meta')}
   </ol>
-  <div class="integ-grid">${renderMetaCard(I)}${renderTelegramCard(I)}</div>
+  <div class="integ-grid">${renderMetaCard(I)}${renderTelegramCard(I)}${renderDolphinCard(I)}</div>
   ${renderAdCard(I)}
   ${renderAlertsCard(I)}`;
 }
@@ -1480,6 +1515,30 @@ const ACTIONS = {
   'ad-next': () => {
     S.adPage = (S.adPage || 0) + 1;
     render();
+  },
+  'dolphin-save': () => {
+    const token = S.dolphinToken.trim();
+    if (!token) return toast('Cole o token do Dolphin primeiro.');
+    integAction(
+      'dolphin-save',
+      () => api('/api/integrations/dolphin', { method: 'POST', body: { token } }),
+      'Dolphin Anty conectado',
+      async () => { S.dolphinToken = ''; }
+    );
+  },
+  'dolphin-test': () => integAction('dolphin-test', () => api('/api/integrations/dolphin/test', { method: 'POST', body: {} }), 'Conexão com o Dolphin funcionando.'),
+  'dolphin-remove': () => {
+    if (!window.confirm('Desconectar o Dolphin Anty?\n\nOs perfis já criados continuam no Dolphin, mas novos não serão criados automaticamente.')) return;
+    integAction('dolphin-remove', () => api('/api/integrations/dolphin/remove', { method: 'POST', body: {} }), 'Dolphin desconectado');
+  },
+  'dolphin-create': (el) => {
+    const id = Number(el.dataset.id);
+    integAction(
+      'dolphin-create',
+      () => api(`/api/accounts/${id}/dolphin`, { method: 'POST', body: {} }),
+      'Perfil criado no Dolphin',
+      async () => { if (S.openId === id) await loadDetail(id); await loadAccounts(); }
+    );
   }
 };
 
@@ -1511,6 +1570,8 @@ document.addEventListener('input', (ev) => {
     S.reason = el.value;
   } else if (el.dataset.model === 'tgToken') {
     S.tgToken = el.value;
+  } else if (el.dataset.model === 'dolphinToken') {
+    S.dolphinToken = el.value;
   } else if (el.dataset.mf && S.metaModal) {
     S.metaModal[el.dataset.mf] = el.value;
   } else if (el.dataset.inline) {
@@ -1559,6 +1620,11 @@ document.addEventListener('change', (ev) => {
     const key = el.dataset.setting;
     const on = el.checked;
     return integAction('setting', () => api('/api/integrations/settings', { method: 'POST', body: { [key]: on } }), on ? 'Ligado' : 'Desligado');
+  }
+  if (el.dataset.dolphinSetting) {
+    const key = el.dataset.dolphinSetting;
+    const on = el.checked;
+    return integAction('dolphin-setting', () => api('/api/integrations/dolphin/settings', { method: 'POST', body: { [key]: on } }), on ? 'Ligado' : 'Desligado');
   }
   if (el.dataset.link) {
     const adId = el.dataset.link;

@@ -13,6 +13,15 @@ import {
   sendTelegram,
   describeAd
 } from './monitor.js';
+import {
+  createDolphinProfile,
+  updateDolphinProfile,
+  saveDolphinToken,
+  removeDolphinToken,
+  testDolphinConnection,
+  dolphinConfigured,
+  DolphinError
+} from './dolphin.js';
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -60,6 +69,7 @@ const ACCOUNT_COLUMNS = `
   a.id, a.code, a.name, a.status, a.fb_email, a.mail_provider, a.mail_address, a.phone, a.twofa,
   a.supplier_url, a.supplier, a.price_cents, a.bm, a.proxy, a.browser_profile, a.owner, a.page,
   a.ad_accounts, a.spend_limit, a.notes, a.warm_start, a.last_check, a.created_at, a.updated_at,
+  a.dolphin_profile_id,
   (a.fb_pass_enc IS NOT NULL) AS has_fb_pass,
   (a.mail_pass_enc IS NOT NULL) AS has_mail_pass,
   (SELECT MAX(h.at) FROM status_history h WHERE h.account_id = a.id AND h.to_status = 'bloqueada') AS blocked_at,
@@ -247,7 +257,22 @@ async function createAccount(request, env, user) {
     .bind(row.id, status, 'Cadastro inicial', user, now)
     .run();
 
-  return getAccount(env, row.id);
+  // Cria perfil no Dolphin (best-effort: falha não impede o cadastro)
+  let dolphinError = null;
+  try {
+    const freshAccount = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(row.id).first();
+    const profileId = await createDolphinProfile(env, freshAccount);
+    if (profileId) {
+      await env.DB.prepare('UPDATE accounts SET dolphin_profile_id = ? WHERE id = ?').bind(String(profileId), row.id).run();
+    }
+  } catch (e) {
+    dolphinError = e.message || 'Erro ao criar perfil no Dolphin';
+    console.error('dolphin:create', e);
+  }
+
+  const result = await getAccount(env, row.id);
+  if (dolphinError) result.dolphin_error = dolphinError;
+  return result;
 }
 
 async function updateAccount(request, env, id) {
@@ -268,6 +293,15 @@ async function updateAccount(request, env, id) {
     throw e;
   }
   if (!res.meta.changes) throw new HttpError(404, 'Conta não encontrada');
+
+  // Sincroniza tags/proxy no Dolphin (best-effort)
+  try {
+    const freshAccount = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(id).first();
+    if (freshAccount) await updateDolphinProfile(env, freshAccount);
+  } catch (e) {
+    console.error('dolphin:update', e);
+  }
+
   return getAccount(env, id);
 }
 
@@ -305,6 +339,15 @@ async function changeStatus(request, env, user, id) {
   const exists = await env.DB.prepare('SELECT id FROM accounts WHERE id = ?').bind(id).first();
   if (!exists) throw new HttpError(404, 'Conta não encontrada');
   const changed = await setStatus(env, [id], to, reason, user);
+
+  // Atualiza tags no Dolphin (o status mudou)
+  try {
+    const freshAccount = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(id).first();
+    if (freshAccount) await updateDolphinProfile(env, freshAccount);
+  } catch (e) {
+    console.error('dolphin:status', e);
+  }
+
   return json({ changed });
 }
 
@@ -390,6 +433,55 @@ function cleanToken(v, what) {
   return t;
 }
 
+async function dolphinState(env) {
+  const configured = await dolphinConfigured(env);
+  const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'dolphin_auto_create'").first();
+  return { configured, auto_create: !row || row.value !== '0' };
+}
+
+async function saveDolphin(request, env, user) {
+  const body = await readJson(request);
+  const token = typeof body.token === 'string' ? body.token.trim() : '';
+  if (token.length < 10) throw new HttpError(400, 'Cole o token completo do Dolphin.');
+  await saveDolphinToken(env, token);
+  await logConfig(env, user, 'Conectou o Dolphin Anty', '').run();
+  return json({ saved: true });
+}
+
+async function removeDolphin(env, user) {
+  await removeDolphinToken(env);
+  await logConfig(env, user, 'Desconectou o Dolphin Anty', '').run();
+  return json({ removed: true });
+}
+
+async function testDolphin(env) {
+  const result = await testDolphinConnection(env);
+  return json(result);
+}
+
+async function saveDolphinSettings(request, env, user) {
+  const body = await readJson(request);
+  const stmts = [];
+  if ('auto_create' in body) {
+    const on = !!body.auto_create;
+    stmts.push(settingStmt(env, 'dolphin_auto_create', on ? '1' : '0', user));
+    stmts.push(logConfig(env, user, `${on ? 'Ligou' : 'Desligou'}: Criar perfil no Dolphin automaticamente`, ''));
+  }
+  if (!stmts.length) throw new HttpError(400, 'Nada para alterar');
+  await env.DB.batch(stmts);
+  return json({ saved: true });
+}
+
+async function createDolphinForExisting(env, user, id) {
+  const account = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(id).first();
+  if (!account) throw new HttpError(404, 'Conta não encontrada');
+  if (account.dolphin_profile_id) throw new HttpError(409, 'Esta conta já tem perfil no Dolphin.');
+  const profileId = await createDolphinProfile(env, account);
+  if (!profileId) throw new HttpError(400, 'Dolphin não está configurado ou está desativado.');
+  await env.DB.prepare('UPDATE accounts SET dolphin_profile_id = ? WHERE id = ?').bind(String(profileId), id).run();
+  return json({ dolphin_profile_id: profileId });
+}
+
 async function integrationsState(env) {
   const settings = await loadSettings(env);
   const [conns, ads, alerts] = await env.DB.batch([
@@ -414,6 +506,8 @@ async function integrationsState(env) {
   } catch {
     lastRun = null;
   }
+  const dolphin = await dolphinState(env);
+
   return json({
     telegram: {
       configured: !!settings.telegram_token_enc,
@@ -421,6 +515,7 @@ async function integrationsState(env) {
       chat_id: settings.telegram_chat_id || null,
       chat_title: settings.telegram_chat_title || null
     },
+    dolphin,
     settings: {
       alerts_enabled: settings.alerts_enabled === '1',
       auto_block: settings.auto_block === '1',
@@ -624,8 +719,14 @@ async function handleApi(request, env, user, url) {
     if (path === '/api/integrations/telegram/test') return testTelegram(env, user);
     if (path === '/api/integrations/telegram/remove') return removeTelegram(env, user);
     if (path === '/api/integrations/settings') return saveIntegrationSettings(request, env, user);
+    if (path === '/api/integrations/dolphin') return saveDolphin(request, env, user);
+    if (path === '/api/integrations/dolphin/remove') return removeDolphin(env, user);
+    if (path === '/api/integrations/dolphin/test') return testDolphin(env);
+    if (path === '/api/integrations/dolphin/settings') return saveDolphinSettings(request, env, user);
     const mm = path.match(/^\/api\/integrations\/meta\/(\d+)\/(token|remove)$/);
     if (mm) return mm[2] === 'token' ? replaceMetaToken(request, env, user, parseId(mm[1])) : removeMeta(env, user, parseId(mm[1]));
+    const dm = path.match(/^\/api\/accounts\/(\d+)\/dolphin$/);
+    if (dm) return createDolphinForExisting(env, user, parseId(dm[1]));
     const am = path.match(/^\/api\/ad-accounts\/(act_\d{1,30})\/link$/);
     if (am) return linkAdAccount(request, env, am[1]);
   }
@@ -669,6 +770,7 @@ export default {
         return await handleApi(request, env, user, url);
       } catch (e) {
         if (e instanceof HttpError) return json({ error: e.message }, e.status);
+        if (e instanceof DolphinError) return json({ error: e.message }, e.status || 502);
         console.error('api', e);
         const msg = String(e && e.message).startsWith('ENCRYPTION_KEY') ? e.message : 'Erro interno';
         return json({ error: msg }, 500);
