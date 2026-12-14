@@ -93,14 +93,24 @@ async function isDolphinEnabled(env) {
   return !row || row.value !== '0';
 }
 
+const CHROME_VERSION = 131;
+
 export async function generateFingerprint(token) {
   const params = new URLSearchParams({
     platform: 'windows',
     browser_type: 'anty',
-    type: 'fingerprint',
-    screen: '1920x1080'
+    browser_version: String(CHROME_VERSION)
   });
   const data = await dolphinCall(token, 'GET', `/fingerprints/fingerprint?${params}`, undefined);
+  return data.data || data;
+}
+
+async function generateUseragent(token) {
+  const params = new URLSearchParams({
+    platform: 'windows',
+    browser_version: String(CHROME_VERSION)
+  });
+  const data = await dolphinCall(token, 'GET', `/fingerprints/useragent?${params}`, undefined);
   return data.data || data;
 }
 
@@ -109,19 +119,44 @@ export async function createDolphinProfile(env, account) {
   if (!token) return null;
   if (!(await isDolphinEnabled(env))) return null;
 
-  const fingerprint = await generateFingerprint(token);
+  const [fingerprint, useragent] = await Promise.all([
+    generateFingerprint(token),
+    generateUseragent(token)
+  ]);
 
   const profileName = [account.code, account.name].filter(Boolean).join(' · ');
   const tags = buildTags(account);
   const proxy = buildProxy(account.proxy);
 
+  const uaValue = typeof useragent === 'string' ? useragent : useragent.value || String(useragent);
+
   const body = {
     name: profileName,
     platform: 'windows',
     browserType: 'anty',
+    browser_version: CHROME_VERSION,
+    platformVersion: '10.0.0',
+    useragent: { mode: 'manual', value: uaValue },
+    webrtc: { mode: 'altered', ipAddress: '' },
+    canvas: { mode: 'real' },
+    webgl: { mode: 'real' },
+    webglInfo: { mode: 'manual', vendor: '', renderer: '' },
+    webgpu: { mode: 'manual' },
+    clientRect: { mode: 'auto' },
+    timezone: { mode: 'auto', value: '' },
+    locale: { mode: 'auto', value: '' },
+    geolocation: { mode: 'auto' },
+    cpu: { mode: 'manual', value: 8 },
+    memory: { mode: 'manual', value: 8 },
+    screen: { mode: 'manual', resolution: '1920x1080' },
+    audio: { mode: 'real' },
+    ports: { mode: 'protect', blacklist: '3389,5900,5800,7070,6568,5938' },
+    macAddress: { mode: 'off', value: null },
+    deviceName: { mode: 'auto', value: '', valueNew: '' },
+    doNotTrack: false,
     tags,
     ...(proxy ? { proxy } : {}),
-    ...fingerprint
+    fingerprint
   };
 
   const data = await dolphinCall(token, 'POST', '/browser_profiles', body);
