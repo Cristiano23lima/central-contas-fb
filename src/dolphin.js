@@ -35,7 +35,8 @@ async function dolphinCall(token, method, path, body) {
   }
 
   if (!res.ok) {
-    const msg = data && (data.message || data.error) || `HTTP ${res.status}`;
+    const raw = data && (data.message || data.error);
+    const msg = typeof raw === 'string' ? raw : JSON.stringify(raw) || `HTTP ${res.status}`;
     throw new DolphinError(`Dolphin Anty: ${msg}`, res.status);
   }
   return data;
@@ -149,7 +150,7 @@ export async function updateDolphinProfile(env, account) {
 export async function testDolphinConnection(env) {
   const token = await getDolphinToken(env);
   if (!token) throw new DolphinError('Token do Dolphin não configurado.');
-  const data = await dolphinCall(token, 'GET', '/browser_profiles?page=1&limit=1', undefined);
+  const data = await dolphinCall(token, 'GET', '/browser_profiles/list-cursor?limit=1', undefined);
   return { ok: true, total: data.data ? data.data.length : 0 };
 }
 
@@ -158,7 +159,7 @@ export async function saveDolphinToken(env, rawToken) {
   if (token.length < 10) throw new DolphinError('Cole o token completo do Dolphin.');
 
   // testa antes de salvar
-  await dolphinCall(token, 'GET', '/browser_profiles?page=1&limit=1', undefined);
+  await dolphinCall(token, 'GET', '/browser_profiles/list-cursor?limit=1', undefined);
 
   const enc = await encryptSecret(env, token, 'dolphin_token');
   await env.DB.prepare(
