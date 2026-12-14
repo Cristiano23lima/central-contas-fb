@@ -10,6 +10,8 @@ const CENTRAL_URL = process.env.CENTRAL_URL;
 const AGENT_TOKEN = process.env.AGENT_TOKEN;
 const DOLPHIN_PORT = process.env.DOLPHIN_PORT || '3001';
 const DOLPHIN_TOKEN = process.env.DOLPHIN_TOKEN;
+const CF_ACCESS_CLIENT_ID = process.env.CF_ACCESS_CLIENT_ID;
+const CF_ACCESS_CLIENT_SECRET = process.env.CF_ACCESS_CLIENT_SECRET;
 const POLL_INTERVAL = 30000;
 
 if (!CENTRAL_URL || !AGENT_TOKEN) {
@@ -21,10 +23,10 @@ const dolphinUrl = `http://localhost:${DOLPHIN_PORT}/v1.0`;
 
 async function centralApi(method, path, body) {
   const url = `${CENTRAL_URL}${path}`;
-  const init = {
-    method,
-    headers: { 'Authorization': `Bearer ${AGENT_TOKEN}`, 'Content-Type': 'application/json' }
-  };
+  const headers = { 'Authorization': `Bearer ${AGENT_TOKEN}`, 'Content-Type': 'application/json' };
+  if (CF_ACCESS_CLIENT_ID) headers['CF-Access-Client-Id'] = CF_ACCESS_CLIENT_ID;
+  if (CF_ACCESS_CLIENT_SECRET) headers['CF-Access-Client-Secret'] = CF_ACCESS_CLIENT_SECRET;
+  const init = { method, headers };
   if (body) init.body = JSON.stringify(body);
   const res = await fetch(url, init);
   if (!res.ok) {
