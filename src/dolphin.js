@@ -61,9 +61,9 @@ export function buildProxy(raw) {
   const urlMatch = s.match(/^(https?|socks[45]?):\/\/(?:([^:]+):([^@]+)@)?([^:/?#]+):(\d+)/i);
   if (urlMatch) {
     return {
-      type: urlMatch[1].toLowerCase().replace('socks4', 'socks4').replace('socks5', 'socks5'),
+      type: urlMatch[1].toLowerCase(),
       host: urlMatch[4],
-      port: urlMatch[5],
+      port: Number(urlMatch[5]),
       ...(urlMatch[2] ? { login: urlMatch[2], password: urlMatch[3] } : {})
     };
   }
@@ -71,12 +71,12 @@ export function buildProxy(raw) {
   // host:port:user:pass
   const parts = s.split(':');
   if (parts.length === 4 && /^\d+$/.test(parts[1])) {
-    return { type: 'http', host: parts[0], port: parts[1], login: parts[2], password: parts[3] };
+    return { type: 'http', host: parts[0], port: Number(parts[1]), login: parts[2], password: parts[3] };
   }
 
   // host:port
   if (parts.length === 2 && /^\d+$/.test(parts[1])) {
-    return { type: 'http', host: parts[0], port: parts[1] };
+    return { type: 'http', host: parts[0], port: Number(parts[1]) };
   }
 
   return null;
@@ -160,8 +160,14 @@ export async function updateDolphinProfile(env, account) {
   const body = {
     name: profileName,
     tags,
-    ...(proxy ? { proxy } : {})
   };
+
+  if (proxy) {
+    proxy.name = proxy.name || `${proxy.host}:${proxy.port}`;
+    body.proxy = proxy;
+  } else {
+    body.proxy = null;
+  }
 
   await dolphinCall(token, 'PATCH', `/browser_profiles/${account.dolphin_profile_id}`, body);
 }

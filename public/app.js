@@ -407,7 +407,8 @@ async function saveInline(field, value) {
     if (S.openId === a.id) S.detail = d;
     delete S.drafts[field];
     render();
-    toast('Salvo');
+    if (d.dolphin_error) toast(`Salvo, mas Dolphin falhou: ${d.dolphin_error}`);
+    else toast('Salvo');
   } catch (e) {
     toast(e.message);
   }
@@ -1587,7 +1588,7 @@ function renderModal() {
     <span class="grp-h">Operação</span>
     ${field('bm', 'Business Manager', { list: 'dl-bm' })}
     ${field('owner', 'Responsável', { list: 'dl-owner' })}
-    ${field('proxy', 'Proxy', { ph: 'Ex.: Proxy 125 · Residencial SP' })}
+    ${field('proxy', 'Proxy', { ph: 'host:porta:user:senha ou http://user:senha@host:porta' })}
     ${field('browser_profile', 'Perfil do navegador', { ph: 'Ex.: Perfil isolado #125' })}
     ${field('page', 'Página vinculada')}
     ${field('ad_accounts', 'Contas de anúncio', { type: 'number' })}

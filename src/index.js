@@ -298,15 +298,19 @@ async function updateAccount(request, env, id) {
   }
   if (!res.meta.changes) throw new HttpError(404, 'Conta não encontrada');
 
-  // Sincroniza tags/proxy no Dolphin (best-effort)
+  // Sincroniza tags/proxy no Dolphin
+  let dolphinError;
   try {
     const freshAccount = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(id).first();
     if (freshAccount) await updateDolphinProfile(env, freshAccount);
   } catch (e) {
+    dolphinError = e.message || 'Erro ao atualizar perfil no Dolphin';
     console.error('dolphin:update', e);
   }
 
-  return getAccount(env, id);
+  const result = await getAccount(env, id);
+  if (dolphinError) result.dolphin_error = dolphinError;
+  return result;
 }
 
 function validStatusBody(body) {
@@ -757,6 +761,17 @@ export default {
     const url = new URL(request.url);
     const isApi = url.pathname.startsWith('/api/');
 
+    // Agent warmup routes bypass Cloudflare Access — they use their own token
+    if (url.pathname.startsWith('/api/warmup/agent/')) {
+      try {
+        return await handleWarmup(request, env, null, url);
+      } catch (e) {
+        if (e instanceof HttpError) return json({ error: e.message }, e.status);
+        console.error('warmup-agent', e);
+        return json({ error: 'Erro interno' }, 500);
+      }
+    }
+
     let user;
     try {
       user = await getUserEmail(request, env);
@@ -769,17 +784,6 @@ export default {
       return isApi
         ? json({ error: 'Não autenticado' }, 401)
         : messagePage(403, 'Acesso negado', 'Entre pelo Cloudflare Access com um e-mail de administrador.');
-    }
-
-    // Agent warmup routes bypass Cloudflare Access — they use their own token
-    if (url.pathname.startsWith('/api/warmup/agent/')) {
-      try {
-        return await handleWarmup(request, env, null, url);
-      } catch (e) {
-        if (e instanceof HttpError) return json({ error: e.message }, e.status);
-        console.error('warmup-agent', e);
-        return json({ error: 'Erro interno' }, 500);
-      }
     }
 
     if (isApi) {
