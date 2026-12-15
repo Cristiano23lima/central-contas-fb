@@ -1588,7 +1588,7 @@ function renderModal() {
     <span class="grp-h">Operação</span>
     ${field('bm', 'Business Manager', { list: 'dl-bm' })}
     ${field('owner', 'Responsável', { list: 'dl-owner' })}
-    ${field('proxy', 'Proxy', { ph: 'host:porta:user:senha ou http://user:senha@host:porta' })}
+    ${field('proxy', 'Proxy', { ph: 'socks5:host:porta:user:senha ou socks5://user:senha@host:porta' })}
     ${field('browser_profile', 'Perfil do navegador', { ph: 'Ex.: Perfil isolado #125' })}
     ${field('page', 'Página vinculada')}
     ${field('ad_accounts', 'Contas de anúncio', { type: 'number' })}

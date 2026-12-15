@@ -60,16 +60,32 @@ export function buildProxy(raw) {
   // type://user:pass@host:port
   const urlMatch = s.match(/^(https?|socks[45]?):\/\/(?:([^:]+):([^@]+)@)?([^:/?#]+):(\d+)/i);
   if (urlMatch) {
-    return {
-      type: urlMatch[1].toLowerCase(),
-      host: urlMatch[4],
-      port: Number(urlMatch[5]),
-      ...(urlMatch[2] ? { login: urlMatch[2], password: urlMatch[3] } : {})
-    };
+    const type = urlMatch[1].toLowerCase();
+    const host = urlMatch[4];
+    const port = Number(urlMatch[5]);
+    if (urlMatch[2]) {
+      return { type, host, port, login: urlMatch[2], password: urlMatch[3] };
+    }
+    // type://host:port:user:pass (hybrid format)
+    const rest = s.slice(s.indexOf(String(port)) + String(port).length);
+    if (rest.startsWith(':')) {
+      const creds = rest.slice(1).split(':');
+      if (creds.length === 2 && creds[0] && creds[1]) {
+        return { type, host, port, login: creds[0], password: creds[1] };
+      }
+    }
+    return { type, host, port };
+  }
+
+  const PROXY_TYPES = ['http', 'https', 'socks4', 'socks5'];
+  const parts = s.split(':');
+
+  // type:host:port:user:pass
+  if (parts.length === 5 && PROXY_TYPES.includes(parts[0].toLowerCase()) && /^\d+$/.test(parts[2])) {
+    return { type: parts[0].toLowerCase(), host: parts[1], port: Number(parts[2]), login: parts[3], password: parts[4] };
   }
 
   // host:port:user:pass
-  const parts = s.split(':');
   if (parts.length === 4 && /^\d+$/.test(parts[1])) {
     return { type: 'http', host: parts[0], port: Number(parts[1]), login: parts[2], password: parts[3] };
   }
