@@ -82,6 +82,14 @@ function browser({exists=true, actor=true, noName=false, noAdmin=false, noResult
         const list=reads.shift() ?? {matches:exists || created?[url]:[]};
         return {jsonValue:async()=>list,dispose:async()=>{}};
       }
+      // A identificação do perfil ativo devolve 'direct', 'self' ou 'conflict'.
+      // Sem nenhuma dessas evidências, o waitForFunction real expira.
+      if(fn===pageControl && kind==='identify') {
+        calls.push('identify');
+        const mode=actor===true?'direct':actor;
+        if(!mode) throw timeout();
+        return {jsonValue:async()=>mode,dispose:async()=>{}};
+      }
       if(fn===formControl && noName && kind==='name') throw Object.assign(Error('timeout'),{name:'TimeoutError'});
       if(fn===adminPage) {
         if(noAdmin || adminTimeouts-- > 0) throw timeout();
@@ -408,10 +416,12 @@ test('dia 6 com um clique antigo ou falta de evidência não cria automaticament
 });
 
 test('ausência de administrador ou perfil ativo errado bloqueia buscas e post',async t=>{
-  for (const params of [{noAdmin:true},{actor:false}]) {
+  for (const [params,reason] of [[{noAdmin:true},/controles de administração/],[{actor:false},/confirmar o perfil ativo/],
+    [{actor:'conflict'},/perfil ativo não corresponde/]]) {
     const {stage}=await setup(t,'warm_page');
     const page=browser(params);
-    const {saved}=await stage(page);
+    const {saved,error}=await stage(page);
+    assert.match(error,reason);
     assert.equal(saved.sessions_today,0);
     assert.equal(saved.status,'failed');
     assert.ok(!page.calls.includes('search'));
@@ -543,6 +553,35 @@ test('a gestão pode exibir o nome no menu e como botão, mas exige a mesma Pág
   assert.equal(adminPage(name),false);
   actor.href=url;
   assert.equal(pageControl('actor',id,name),false);
+});
+
+test('identificação do perfil ativo: link direto, conferência via /me/ e perfil ou Central de Anúncios de outra conta',t=>{
+  const node=(innerText,href,label=null)=>({innerText,href,getClientRects:()=>[1],checkVisibility:()=>true,
+    closest:()=>null,getAttribute:k=>k==='aria-label'?label:null});
+  const main={querySelectorAll:s=>s.startsWith('h1')?[node(name)]:[]};
+  let links=[], buttons=[];
+  const banner={querySelectorAll:s=>s==='a[href]'?links:buttons};
+  globalThis.location=new URL(url);
+  globalThis.document={querySelector:s=>s.startsWith('main')?main:banner,querySelectorAll:()=>[]};
+  t.after(()=>{delete globalThis.location;delete globalThis.document;});
+  links=[node('Seu perfil',url)];
+  assert.equal(pageControl('identify',id,name),'direct');
+  assert.equal(pageControl('actor',id,name),true);
+  links=[node('Seu perfil',pageLink('987654321'))];
+  assert.equal(pageControl('identify',id,name),'conflict');
+  assert.equal(pageControl('actor',id,name),false);
+  // Sem o link direto, o botão da conta e a Central de Anúncios só liberam a consulta a /me/.
+  links=[node('Central de Anúncios','https://www.facebook.com/'+id+'/ad_center/')];
+  buttons=[node('','', 'Conta, seu perfil')];
+  assert.equal(pageControl('identify',id,name),'self');
+  assert.equal(pageControl('actor',id,name),false);
+  assert.equal(pageControl('actor',id,name,null,'987654321'),false);
+  assert.equal(pageControl('actor',id,name,null,id),true);
+  links=[node('Central de Anúncios','https://www.facebook.com/987654321/ad_center/')];
+  assert.equal(pageControl('identify',id,name),'conflict');
+  buttons=[];
+  links=[node('Central de Anúncios','https://www.facebook.com/'+id+'/ad_center/')];
+  assert.equal(pageControl('identify',id,name),false);
 });
 
 test('formulário do Dolphin distingue caixa de pesquisa, prévia e categoria efetivamente adicionada',t=>{
