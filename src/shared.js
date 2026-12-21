@@ -1,4 +1,6 @@
-export const STATUSES = ['config', 'aquecendo', 'pronta', 'anunciando', 'bloqueada', 'inativa'];
+import { STATUS } from '../public/statuses.js';
+
+export const STATUSES = STATUS.map(s => s.key);
 
 // Domínio do link do fornecedor, usado para agrupar a análise.
 // "https://www.loja.com/pedido/1" -> "loja.com"

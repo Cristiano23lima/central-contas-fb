@@ -1,0 +1,77 @@
+import { delay, rand, pick, chance, humanScroll, safeGoto, sleep } from '../human.mjs';
+import { visitLink } from '../navigation.mjs';
+import { getSearchTerms } from '../content.mjs';
+
+const NEWS_SITES = [
+  'https://www.google.com/search?q=noticias+do+dia',
+  'https://news.google.com',
+  'https://www.bbc.com',
+  'https://en.wikipedia.org/wiki/Special:Random'
+];
+
+async function googleSearch(page, plan, report) {
+  const lang = plan.language || 'en';
+  const terms = getSearchTerms(lang);
+  const term = pick(terms);
+  if (!(await safeGoto(page, `https://www.google.com/search?q=${encodeURIComponent(term)}`, report, `Google: "${term}"`))) return;
+  await humanScroll(page, rand(2, 4));
+  await delay(2000, 5000);
+
+  const links = await page.$$('h3');
+  if (links.length > 0) {
+    const idx = rand(0, Math.min(links.length - 1, 3));
+    try {
+      if (!(await visitLink(page, links[idx], report, 'Resultado do Google'))) return;
+      await sleep(rand(3000, 8000));
+      await humanScroll(page, rand(2, 5));
+    } catch { /* navigation error */ }
+  }
+}
+
+async function youtubeWatch(page, plan, report) {
+  const lang = plan.language || 'en';
+  const terms = getSearchTerms(lang);
+  const term = pick(terms);
+  if (!(await safeGoto(page, `https://www.youtube.com/results?search_query=${encodeURIComponent(term)}`, report, `YouTube: "${term}"`))) return;
+  await delay(2000, 4000);
+  await humanScroll(page, rand(1, 3));
+
+  const videos = await page.$$('ytd-video-renderer a#video-title, a#video-title');
+  if (videos.length > 0) {
+    const idx = rand(0, Math.min(videos.length - 1, 4));
+    try {
+      if (!(await visitLink(page, videos[idx], report, 'Página de vídeo do YouTube'))) return;
+      const watchTime = rand(30000, 90000);
+      await sleep(watchTime);
+      await humanScroll(page, rand(1, 3));
+    } catch { /* navigation error */ }
+  }
+}
+
+async function readNews(page, plan, report) {
+  const site = pick(NEWS_SITES);
+  if (!(await safeGoto(page, site, report, 'Notícias'))) return;
+  await humanScroll(page, rand(3, 6));
+  await delay(3000, 8000);
+
+  const links = await page.$$('a');
+  if (links.length > 5 && chance(60)) {
+    const idx = rand(3, Math.min(links.length - 1, 20));
+    try {
+      if (!(await visitLink(page, links[idx], report, 'Link de notícias'))) return;
+      await sleep(rand(5000, 15000));
+      await humanScroll(page, rand(2, 5));
+    } catch { /* navigation error */ }
+  }
+}
+
+const ACTIVITIES = [googleSearch, youtubeWatch, readNews];
+
+export default async function browse(page, plan, report) {
+  const count = rand(2, 4);
+  const shuffled = [...ACTIVITIES].sort(() => Math.random() - 0.5);
+  for (let i = 0; i < count && i < shuffled.length; i++) {
+    await shuffled[i](page, plan, report);
+    await delay(3000, 8000);
+  }
+}

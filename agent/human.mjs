@@ -1,3 +1,5 @@
+import { visitPage } from './navigation.mjs';
+
 export const rand = (a, b) => Math.floor(Math.random() * (b - a + 1)) + a;
 export const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 export const chance = (pct) => Math.random() * 100 < pct;
@@ -46,13 +48,6 @@ export async function safeClick(page, selector, timeout = 5000) {
   return false;
 }
 
-export async function safeGoto(page, url, waitMs = null) {
-  try {
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-    await sleep(waitMs || rand(2000, 5000));
-    return true;
-  } catch (e) {
-    console.warn(`Navigation failed: ${url}`, e.message);
-    return false;
-  }
+export function safeGoto(page, url, report, label, waitMs = rand(2000, 5000)) {
+  return visitPage(page, url, report, label, waitMs);
 }

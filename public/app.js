@@ -1,14 +1,10 @@
 // Central de Contas · interface (sem framework).
 // Todo texto vindo do banco passa por esc() antes de entrar no HTML.
 
-const STATUS = [
-  { key: 'config', label: 'Em configuração', sub: 'cadastro e acessos' },
-  { key: 'aquecendo', label: 'Aquecendo', sub: 'uso gradual, 14 dias' },
-  { key: 'pronta', label: 'Pronta', sub: 'liberada para anunciar' },
-  { key: 'anunciando', label: 'Anunciando', sub: 'com campanha ativa' },
-  { key: 'bloqueada', label: 'Bloqueada', sub: 'precisa de ação' },
-  { key: 'inativa', label: 'Inativa', sub: 'fora de uso' }
-];
+import { createOperations } from './operations.js';
+import { showHistory, failureMessage } from './history.js';
+import { STATUS } from './statuses.js';
+
 const LABEL = Object.fromEntries(STATUS.map((s) => [s.key, s.label]));
 const SEG = [
   { key: 'ativas', label: 'Ativas', color: '#1f7a4a' },
@@ -17,6 +13,29 @@ const SEG = [
   { key: 'inat', label: 'Inativas', color: '#6f86c9' }
 ];
 const PROVIDERS = ['Gmail', 'Outlook', 'Hotmail', 'Yahoo', 'Outro'];
+const LANG_OPTIONS = { pt: 'Português', en: 'English', es: 'Español', fr: 'Français', it: 'Italiano' };
+const FB_CATEGORIES = [
+  { key: 'shopping', label: 'Shopping & retail' },
+  { key: 'ecommerce', label: 'E-commerce website' },
+  { key: 'clothing', label: 'Clothing store' },
+  { key: 'restaurant', label: 'Restaurant' },
+  { key: 'food', label: 'Food & beverage' },
+  { key: 'health_beauty', label: 'Health/beauty' },
+  { key: 'fitness', label: 'Gym/Fitness center' },
+  { key: 'automotive', label: 'Automotive' },
+  { key: 'home_decor', label: 'Home decor' },
+  { key: 'jewelry', label: 'Jewelry/watches' },
+  { key: 'education', label: 'Education' },
+  { key: 'consulting', label: 'Consulting agency' },
+  { key: 'marketing', label: 'Marketing agency' },
+  { key: 'software', label: 'Software company' },
+  { key: 'real_estate', label: 'Real estate' },
+  { key: 'travel', label: 'Travel agency' },
+  { key: 'pet', label: 'Pet service' },
+  { key: 'photography', label: 'Photographer' },
+  { key: 'local_business', label: 'Local business' },
+  { key: 'product', label: 'Product/service' },
+];
 const DAY = 86400000;
 const PER_PAGE = 25;
 const NO_SUP = 'Sem fornecedor';
@@ -58,8 +77,9 @@ const S = {
   error: '',
   view: 'contas',
   q: '',
+  platform: '',
   fStatus: '',
-  fBm: '',
+  fCountry: '', fBm: '',
   fOwner: '',
   fSupplier: '',
   late: false,
@@ -80,7 +100,8 @@ const S = {
   integErr: '',
   warmupPlans: [],
   warmupLoaded: false,
-  agentOnline: false,
+  warmupError: '',
+  agentOnline: null,
   agentLastHB: null,
   warmModal: null,
   onlyProblems: false,
@@ -93,6 +114,7 @@ const S = {
 };
 
 const app = document.getElementById('app');
+const ops = createOperations({S,api,esc,fmtDT,icons:ICON,render,toast,loadAccounts,loadDetail});
 const toastEl = document.getElementById('toast');
 let toastTimer = 0;
 let copiedTimer = 0;
@@ -148,7 +170,12 @@ const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
 const supOf = (a) => a.supplier || NO_SUP;
 const isLate = (a, now) => a.status !== 'inativa' && now - (a.last_check || a.created_at) > 3 * DAY;
 function warmTxt(a, now) {
-  if (a.status === 'aquecendo') return `Dia ${Math.min(14, Math.floor((now - (a.warm_start || a.created_at)) / DAY) + 1)} de 14`;
+  if (a.platform==='tiktok') return ops.progress(a,now);
+  const plan = planForAccount(a.id);
+  if (plan) return plan.day_current ? 'Dia '+plan.day_current+' de '+plan.day_total : 'Agendado';
+  const failed = failedPlanForAccount(a.id);
+  if (failed) return failed.day_current ? 'Falha · dia '+failed.day_current : 'Falha ao iniciar';
+  if (a.status==='aquecendo') return 'Sem plano ativo';
   if (a.status === 'config') return 'Não iniciado';
   if (a.status === 'pronta' || a.status === 'anunciando') return 'Concluído';
   return '—';
@@ -184,7 +211,7 @@ async function api(path, opts = {}) {
     /* resposta sem JSON */
   }
   if (res.status === 401) throw new Error('Sua sessão expirou. Recarregue a página para entrar de novo.');
-  if (!res.ok) throw new Error((data && data.error) || `Erro ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(data?.error || `Erro ${res.status}`),{field:data?.field,status:res.status});
   return data;
 }
 
@@ -253,6 +280,8 @@ async function writeClipboard(valueP) {
 const FIELD_INFO = {
   fb_email: { what: 'e-mail do Facebook', fem: false, secret: false },
   fb_pass: { what: 'senha do Facebook', fem: true, secret: true },
+  tt_ads_login: { what: 'login do TikTok Ads', fem: false, secret: false },
+  tt_ads_pass: { what: 'senha do TikTok Ads', fem: true, secret: true },
   mail_address: { what: 'e-mail', fem: false, secret: false },
   mail_pass: { what: 'senha do e-mail', fem: true, secret: true }
 };
@@ -330,6 +359,11 @@ function clearReveal() {
 }
 
 async function openAccount(id) {
+  if (S.platform && S.accounts.find(a=>a.id===id)?.platform!==S.platform) {
+    S.platform='';
+    S.fCountry='';
+    S.sel.clear();
+  }
   S.openId = id;
   S.detail = null;
   S.reason = '';
@@ -347,31 +381,41 @@ async function openAccount(id) {
 
 async function moveTo(to) {
   const a = current();
-  if (!a || a.status === to) return;
+  if (!a || a.status === to || S.busy) return;
+  S.busy = 'status';
+  render();
   try {
-    await api(`/api/accounts/${a.id}/status`, { method: 'POST', body: { to, reason: S.reason } });
+    const d = await api(`/api/accounts/${a.id}/status`, { method: 'POST', body: { to, reason: S.reason } });
     S.reason = '';
     await Promise.all([loadAccounts(), loadDetail(a.id)]);
-    render();
-    toast(`${a.code} movida para ${LABEL[to]}`);
+    if (d.dolphin_error && S.detail?.account.id === a.id) S.detail.dolphin_error = d.dolphin_error;
+    toast(d.dolphin_error ? `Salvo na Central. ${d.dolphin_error}` : `${a.code} movida para ${LABEL[to]}`);
   } catch (e) {
     toast(e.message);
+  } finally {
+    S.busy = '';
+    render();
   }
 }
 
 async function applyBulk() {
-  if (!S.bulkTo || !S.sel.size) return;
+  if (!S.bulkTo || !S.sel.size || S.busy) return;
+  const to = S.bulkTo;
+  S.busy = 'status';
+  render();
   try {
-    const d = await api('/api/accounts/bulk-status', { method: 'POST', body: { ids: [...S.sel], to: S.bulkTo } });
-    const to = S.bulkTo;
+    const d = await api('/api/accounts/bulk-status', { method: 'POST', body: { ids: [...S.sel], to } });
     S.sel.clear();
     S.bulkTo = '';
     await loadAccounts();
     if (S.openId) await loadDetail(S.openId);
-    render();
-    toast(d.changed === 1 ? `1 conta movida para ${LABEL[to]}` : `${d.changed} contas movidas para ${LABEL[to]}`);
+    const msg = d.changed === 1 ? `1 conta movida para ${LABEL[to]}` : `${d.changed} contas movidas para ${LABEL[to]}`;
+    toast(d.dolphin_error ? `${msg} na Central. ${d.dolphin_error}` : msg);
   } catch (e) {
     toast(e.message);
+  } finally {
+    S.busy = '';
+    render();
   }
 }
 
@@ -416,35 +460,70 @@ async function saveInline(field, value) {
 
 function blankForm() {
   return {
+    platform: S.platform || 'facebook', handle:'', advertiser:'', center:'', registration_country:'', language: 'pt',
     code: '', name: '', status: 'config', phone: '', fb_email: '', fb_pass: '', mail_provider: 'Gmail',
+    tt_ads_login: '', tt_ads_pass: '',
     mail_address: '', mail_pass: '', supplier_url: '', price: '', bm: '', owner: '', proxy: '',
-    browser_profile: '', page: '', ad_accounts: '0', spend_limit: '', twofa: false, notes: ''
+    browser_profile: '', page: '', ad_accounts: '0', twofa: false, notes: '',
+    page_name: '', page_category: '', bm_name: ''
   };
 }
 
 function openNew() {
-  S.modal = { mode: 'new', form: blankForm(), err: '', saving: false };
+  S.modal = { mode: 'new', form: blankForm(), err: '', saving: false, proxyCheck:0 };
   render();
   focusFirstField();
 }
 
-function openEdit() {
+function openEdit(trigger) {
   const a = current();
   if (!a) return;
+  clearReveal();
   const f = blankForm();
   for (const k of Object.keys(f)) if (k in a && a[k] !== null && k !== 'twofa') f[k] = String(a[k]);
   f.twofa = !!a.twofa;
   f.price = centsToInput(a.price_cents);
+  f.proxy = '';
   f.fb_pass = '';
   f.mail_pass = '';
-  S.modal = { mode: 'edit', id: a.id, form: f, err: '', saving: false, hasFb: !!a.has_fb_pass, hasMail: !!a.has_mail_pass };
+  S.modal = { mode: 'edit', id: a.id, form: f, err: '', saving: false, proxyCheck:0,
+    hasFb: !!a.has_fb_pass, hasAds: !!a.has_tt_ads_pass, hasMail: !!a.has_mail_pass, dolphinId:a.dolphin_profile_id };
   render();
-  focusFirstField();
+  if (trigger?.dataset?.focus==='proxy') app.querySelector('[data-k="f-proxy"]')?.focus();
+  else focusFirstField();
 }
 
 function focusFirstField() {
   const el = app.querySelector('[data-k="f-name"]');
   if (el) el.focus();
+}
+
+function proxyFeedback(m, message) {
+  m.proxyError = message;
+  const hint = app.querySelector('#proxy-error');
+  const input = app.querySelector('[data-k="f-proxy"]');
+  if (hint) {
+    hint.textContent = message;
+    hint.hidden = !message;
+  }
+  input?.setAttribute('aria-invalid',String(!!message));
+}
+
+function scheduleProxyCheck(m) {
+  clearTimeout(m.proxyTimer);
+  const attempt = ++m.proxyCheck;
+  if (m.proxyError) proxyFeedback(m,'');
+  const proxy = m.form.proxy.trim();
+  if (!proxy || m.form.clear_proxy) return;
+  const currentCheck = () => S.modal===m && !m.saving && m.proxyCheck===attempt;
+  m.proxyTimer = setTimeout(async ()=>{
+    if (!currentCheck()) return;
+    try {
+      await api('/api/accounts/check-proxy',{method:'POST',body:{proxy,account_id:m.id}});
+    } catch (e) {
+      if (currentCheck() && e.field==='proxy') proxyFeedback(m,e.message);
+    }
+  },500);
 }
 
 async function saveForm() {
@@ -461,16 +540,28 @@ async function saveForm() {
     return render();
   }
   const body = {
-    name: f.name, phone: f.phone, fb_email: f.fb_email, mail_provider: f.mail_provider, mail_address: f.mail_address,
-    supplier_url: f.supplier_url, price_cents: cents, bm: f.bm, owner: f.owner, proxy: f.proxy,
-    browser_profile: f.browser_profile, page: f.page, ad_accounts: Number(f.ad_accounts || 0) || 0,
-    spend_limit: f.spend_limit, twofa: !!f.twofa, notes: f.notes
+    name:f.name, platform:f.platform, phone:f.phone, twofa:!!f.twofa, owner:f.owner, notes:f.notes,
+    mail_provider:f.mail_provider, mail_address:f.mail_address, supplier_url:f.supplier_url, price_cents:cents,
+    browser_profile:f.browser_profile, registration_country:f.registration_country.trim(), language:f.language||'pt'
   };
+  if (f.platform==='tiktok') {
+    if (m.mode==='new') Object.assign(body,{handle:f.handle,advertiser:f.advertiser,center:f.center});
+    body.tt_ads_login = f.tt_ads_login;
+    if (f.clear_tt_ads_pass) body.clear_tt_ads_pass = true;
+    else if (f.tt_ads_pass) body.tt_ads_pass = f.tt_ads_pass;
+  } else {
+    Object.assign(body,{fb_email:f.fb_email,bm:f.bm,page:f.page,ad_accounts:Number(f.ad_accounts || 0) || 0});
+    if (f.fb_pass) body.fb_pass = f.fb_pass;
+  }
+  if (f.clear_proxy) body.clear_proxy=true;
+  else if (f.proxy.trim()) body.proxy=f.proxy.trim();
   if (f.code.trim()) body.code = f.code;
-  if (f.fb_pass) body.fb_pass = f.fb_pass;
   if (f.mail_pass) body.mail_pass = f.mail_pass;
   if (m.mode === 'new') body.status = f.status;
 
+  clearTimeout(m.proxyTimer);
+  m.proxyCheck++;
+  m.proxyError='';
   m.saving = true;
   m.err = '';
   render();
@@ -482,19 +573,29 @@ async function saveForm() {
     S.modal = null;
     await loadAccounts();
     if (m.mode === 'new') {
-      Object.assign(S, { q: '', fStatus: '', fBm: '', fOwner: '', fSupplier: '', late: false, page: 0 });
+      Object.assign(S, { q: '', fStatus: '', fCountry: '', fBm: '', fOwner: '', fSupplier: '', late: false, page: 0 });
     }
+    if (S.platform && S.platform !== d.account.platform) S.platform='';
+    if (S.fCountry && countryKey(d.account)!==S.fCountry) S.fCountry='';
     S.openId = d.account.id;
     S.detail = d;
     S.drafts = {};
     clearReveal();
     render();
-    if (d.dolphin_error) toast(`Conta criada, mas o Dolphin falhou: ${d.dolphin_error}`);
+    if (d.dolphin_error) toast(`Salvo na Central. ${d.dolphin_error}`);
+    else if (body.proxy || body.clear_proxy) {
+      if (!d.account.dolphin_profile_id) toast('Cadastro salvo apenas na Central. Nenhum perfil do Dolphin vinculado.');
+      else toast(body.clear_proxy?'Proxy removido no Dolphin':'Proxy salvo no Dolphin');
+    }
+    else if (m.mode==='new' && d.account.platform==='tiktok' && !d.account.browser_profile)
+      toast(d.account.dolphin_profile_id ? 'Perfil criado no Dolphin' : 'Cadastro salvo na Central. Para criar o perfil, confira o Dolphin em Integrações.');
     else toast(m.mode === 'new' ? `Conta ${d.account.code} cadastrada` : 'Alterações salvas');
   } catch (e) {
     m.saving = false;
-    m.err = e.message;
+    if (e.field==='proxy') m.proxyError = e.message;
+    else m.err = e.message;
     render();
+    if (S.modal===m && m.proxyError) app.querySelector('[data-k="f-proxy"]')?.focus();
   }
 }
 
@@ -520,7 +621,7 @@ function navBtn(view, icon, label, count) {
 
 function renderSide() {
   return `<aside class="side">
-  <div class="brand"><div class="brand-mark">${ICON.grid}</div><div><strong>Central de Contas</strong><span>Facebook Ads</span></div></div>
+  <div class="brand"><div class="brand-mark">${ICON.grid}</div><div><strong>Central de Contas</strong><span>Facebook e TikTok Ads</span></div></div>
   <nav class="nav-list" aria-label="Seções">
     ${navBtn('contas', ICON.users, 'Contas', S.accounts.length)}
     ${navBtn('fornecedores', ICON.chart, 'Fornecedores')}
@@ -540,12 +641,15 @@ function chip(status) {
   return `<span class="chip st-${esc(status)}"><i></i>${esc(LABEL[status] || status)}</span>`;
 }
 
+const byPlatform = () => S.accounts.filter(a=>!S.platform || a.platform===S.platform);
+const countryKey = a => (a.registration_country || '').trim().toLocaleLowerCase('pt-BR');
+const profiles = () => byPlatform().filter(a=>!S.fCountry || countryKey(a)===S.fCountry);
 function renderKpis(now) {
-  const count = (k) => S.accounts.filter((a) => a.status === k).length;
+  const count = (k) => profiles().filter((a) => a.status === k).length;
   const noFilter = !S.fStatus && !S.late;
-  const cards = [{ key: '', label: 'Total', n: S.accounts.length, cls: 'st-total', on: noFilter, sub: 'perfis cadastrados' }]
+  const cards = [{ key: '', label: 'Total', n: profiles().length, cls: 'st-total', on: noFilter, sub: 'perfis cadastrados' }]
     .concat(STATUS.map((s) => ({ key: s.key, label: s.label, n: count(s.key), cls: `st-${s.key}`, on: S.fStatus === s.key, sub: s.sub })))
-    .concat([{ key: '__late', label: 'Verificação atrasada', n: S.accounts.filter((a) => isLate(a, now)).length, cls: 'st-late', on: S.late, sub: 'sem checar há 3+ dias' }]);
+    .concat([{ key: '__late', label: 'Verificação atrasada', n: profiles().filter((a) => isLate(a, now)).length, cls: 'st-late', on: S.late, sub: 'sem checar há 3+ dias' }]);
   return `<div class="kpis">${cards
     .map(
       (c) => `<button class="kpi ${c.on ? 'on' : ''}" type="button" data-act="kpi" data-key="${c.key}" aria-pressed="${c.on}">
@@ -555,16 +659,20 @@ function renderKpis(now) {
     .join('')}</div>`;
 }
 
+const managerOf = a => a.tt_data ? JSON.parse(a.tt_data).center : a.bm;
 function filtered(now) {
   const q = S.q.trim().toLowerCase();
-  return S.accounts.filter((a) => {
+  return profiles().filter((a) => {
     if (S.fStatus && a.status !== S.fStatus) return false;
-    if (S.fBm && (S.fBm === '__none' ? a.bm : a.bm !== S.fBm)) return false;
+    if (S.fBm && (S.fBm === '__none' ? managerOf(a) : managerOf(a) !== S.fBm)) return false;
     if (S.fOwner && a.owner !== S.fOwner) return false;
     if (S.fSupplier && supOf(a) !== S.fSupplier) return false;
     if (S.late && !isLate(a, now)) return false;
     if (q) {
-      const hay = [a.code, a.name, a.fb_email, a.mail_address, a.proxy, a.bm, a.owner, supOf(a), a.phone].join(' ').toLowerCase();
+      const tt = a.tt_data ? JSON.parse(a.tt_data) : {};
+      const hay = [a.code, a.name, a.fb_email, a.tt_ads_login, a.mail_address, a.platform, a.registration_country,
+        a.browser_profile, a.dolphin_profile_id, tt.center, a.platform==='tiktok'?ops.userLabel(tt):'',
+        tt.advertiser, a.bm, a.owner, supOf(a), a.phone].join(' ').toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -576,21 +684,23 @@ function renderList(now) {
   const pages = Math.max(1, Math.ceil(list.length / PER_PAGE));
   S.page = Math.min(S.page, pages - 1);
   const slice = list.slice(S.page * PER_PAGE, S.page * PER_PAGE + PER_PAGE);
-  const allChecked = slice.length > 0 && slice.every((a) => S.sel.has(a.id));
-  const bms = uniq(S.accounts.map((a) => a.bm));
+  const selectable = slice.filter(a=>a.platform==='facebook');
+  const allChecked = selectable.length > 0 && selectable.every(a=>S.sel.has(a.id));
+  const bms = uniq(byPlatform().map(managerOf));
+  const countries = new Map(byPlatform().filter(countryKey).map(a=>[countryKey(a),a.registration_country]));
   const owners = uniq(S.accounts.map((a) => a.owner));
-  const hasFilter = S.q || S.fStatus || S.fBm || S.fOwner || S.fSupplier || S.late;
+  const hasFilter = S.q || S.fStatus || S.fCountry || S.fBm || S.fOwner || S.fSupplier || S.late;
   const opt = (v, label, cur) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
 
   const rows = slice
     .map(
       (a) => `<tr class="${a.id === S.openId ? 'open' : ''}">
-      <td><input type="checkbox" data-act="sel" data-id="${a.id}" ${S.sel.has(a.id) ? 'checked' : ''} aria-label="Selecionar ${esc(a.code)}"></td>
-      <th scope="row"><div class="cell-2"><button class="lnk" type="button" data-act="open" data-id="${a.id}">${esc(a.name)}</button><small>${esc(a.code)}</small></div></th>
+      <td><input type="checkbox" data-act="sel" data-id="${a.id}" ${a.platform==='tiktok'?'disabled title="Use a conferência no perfil TikTok"':''} ${S.sel.has(a.id) ? 'checked' : ''} aria-label="Selecionar ${esc(a.code)}"></td>
+      <th scope="row"><div class="cell-2"><button class="lnk" type="button" data-act="open" data-id="${a.id}">${esc(a.name)}</button><small>${esc(a.code)} · ${a.platform==='tiktok'?'TikTok · '+esc(ops.userLabel(JSON.parse(a.tt_data))):'Facebook'}${a.registration_country?' · '+esc(a.registration_country):''}</small></div></th>
       <td><div class="cell-2">${chip(a.status)}${
         a.ad_problems ? `<small class="late">${a.ad_problems === 1 ? '1 conta de anúncio com problema' : `${a.ad_problems} contas de anúncio com problema`}</small>` : ''
       }</div></td>
-      <td>${esc(a.bm || 'Sem BM')}</td>
+      <td>${esc(managerOf(a) || '—')}</td>
       <td>${esc(a.proxy || '—')}</td>
       <td>${esc(a.owner || '—')}</td>
       <td>${esc(warmTxt(a, now))}</td>
@@ -608,9 +718,11 @@ function renderList(now) {
   return `<section class="card list" aria-label="Lista de contas">
   <div class="toolbar">
     <label class="search"><span class="sr">Buscar contas</span>${ICON.search}
-      <input class="in" type="search" data-k="q" data-model="q" value="${esc(S.q)}" placeholder="Buscar nome, código, e-mail, proxy ou fornecedor"></label>
+      <input class="in" type="search" data-k="q" data-model="q" value="${esc(S.q)}" placeholder="Buscar nome, código, país ou perfil"></label>
+    ${countries.size || S.fCountry ? `<label class="sel"><span class="sr">País de registro</span>
+      <select class="in" data-model="fCountry">${opt('', 'Todos os países', S.fCountry)}${uniq([...countries.keys()]).map(k=>opt(k,countries.get(k),S.fCountry)).join('')}</select></label>`:''}
     <label class="sel"><span class="sr">Business Manager</span>
-      <select class="in" data-model="fBm">${opt('', 'Todos os BMs', S.fBm)}${bms.map((b) => opt(b, b, S.fBm)).join('')}${opt('__none', 'Sem BM', S.fBm)}</select></label>
+      <select class="in" data-model="fBm">${opt('', 'Todos os BMs e centrais', S.fBm)}${bms.map((b) => opt(b, b, S.fBm)).join('')}${opt('__none', 'Sem BM ou central', S.fBm)}</select></label>
     <label class="sel"><span class="sr">Responsável</span>
       <select class="in" data-model="fOwner">${opt('', 'Todos os responsáveis', S.fOwner)}${owners.map((o) => opt(o, o, S.fOwner)).join('')}</select></label>
     ${S.fSupplier ? `<button class="btn soft" type="button" data-act="clear-sup" aria-label="Remover filtro de fornecedor ${esc(S.fSupplier)}"><span>Fornecedor: ${esc(S.fSupplier)}</span>${ICON.x}</button>` : ''}
@@ -620,16 +732,16 @@ function renderList(now) {
     S.sel.size
       ? `<div class="bulk"><strong>${S.sel.size === 1 ? '1 conta selecionada' : `${S.sel.size} contas selecionadas`}</strong>
     <label><span>Mover para</span><select class="in" data-model="bulkTo">${opt('', 'Escolha o status', S.bulkTo)}${STATUS.map((s) => opt(s.key, s.label, S.bulkTo)).join('')}</select></label>
-    <button class="btn pri" type="button" data-act="bulk-apply" ${S.bulkTo ? '' : 'disabled'}>Aplicar</button>
+    <button class="btn pri" type="button" data-act="bulk-apply" ${S.bulkTo && !S.busy ? '' : 'disabled'}>${busyTxt('status', 'Aplicar', 'Atualizando…')}</button>
     <button class="btn" type="button" data-act="bulk-clear">Limpar seleção</button></div>`
       : ''
   }
   <div class="tbl"><table class="t">
     <thead><tr>
-      <th scope="col" style="width:4%"><input type="checkbox" data-act="sel-all" ${allChecked ? 'checked' : ''} aria-label="Selecionar as contas desta página"></th>
+      <th scope="col" style="width:4%"><input type="checkbox" data-act="sel-all" ${selectable.length ? '' : 'disabled'} ${allChecked ? 'checked' : ''} aria-label="Selecionar contas do Facebook desta página"></th>
       <th scope="col" style="width:22%">Conta</th>
       <th scope="col" style="width:15%">Status</th>
-      <th scope="col" style="width:14%">Business Manager</th>
+      <th scope="col" style="width:14%">BM / Central</th>
       <th scope="col" style="width:14%">Proxy</th>
       <th scope="col" style="width:10%">Responsável</th>
       <th scope="col" style="width:11%">Aquecimento</th>
@@ -657,7 +769,7 @@ function credRow(a, field, label) {
   let shown;
   let has;
   if (info.secret) {
-    has = !!(field === 'fb_pass' ? a.has_fb_pass : a.has_mail_pass);
+    has = !!a['has_' + field];
     shown = S.reveal[field] !== undefined ? S.reveal[field] : has ? '••••••••••••' : 'Não cadastrada';
   } else {
     has = !!a[field];
@@ -671,6 +783,10 @@ function credRow(a, field, label) {
     ${info.secret ? `<button class="ib" type="button" data-act="reveal" data-field="${field}" ${off} aria-pressed="${revealed}" aria-label="${revealed ? 'Ocultar' : 'Mostrar'} ${esc(what)}" title="${revealed ? 'Ocultar' : 'Mostrar por 30 segundos'}">${revealed ? ICON.eyeOff : ICON.eye}</button>` : ''}
     <button class="ib" type="button" data-act="copy" data-field="${field}" ${off} aria-label="Copiar ${esc(what)}" title="Copiar ${esc(what)}">${copied ? ICON.ok : ICON.copy}</button>
   </div>`;
+}
+
+function passwordEvent(event) {
+  return (event.action === 'copy' ? 'Copiou ' : 'Visualizou ') + (FIELD_INFO[event.field]?.what || 'senha');
 }
 
 function renderDrawer(now) {
@@ -693,33 +809,49 @@ function renderDrawer(now) {
       ? `<ul class="hist">${d.access
           .slice(0, 5)
           .map(
-            (l) => `<li><span class="dot st-total"></span><div><strong>${l.action === 'copy' ? 'Copiou' : 'Visualizou'} ${l.field === 'fb_pass' ? 'senha do Facebook' : 'senha do e-mail'}</strong>
+            (l) => `<li><span class="dot st-total"></span><div><strong>${passwordEvent(l)}</strong>
             <small>${esc(l.actor)} · ${fmtDT(l.at)}</small></div></li>`
           )
           .join('')}</ul>`
       : '<span class="muted" style="font-size:13px">Ninguém usou as senhas desta conta ainda.</span>';
   const supUrl = a.supplier_url || '';
 
-  return `<aside class="card drawer" aria-label="Detalhes da conta">
+  const head = `
   <div class="d-head">
-    <div class="d-title"><small>${esc(a.code)} · cadastrada em ${fmtDate(a.created_at)}</small><h2>${esc(a.name)}</h2>${chip(a.status)}</div>
+    <div class="d-title"><small>${esc(a.code)} · cadastrada em ${fmtDate(a.created_at)}</small><h2>${esc(a.name)}</h2>
+      <div class="row-actions">${chip(a.status)}
+        ${a.dolphin_profile_id ? `<button class="lnk blue" type="button" data-act="dolphin-status" data-id="${a.id}" ${S.busy?'disabled':''}>${busyTxt('dolphin-status','Sincronizar status no Dolphin','Sincronizando…')}</button>` : ''}
+      </div>
+      ${d?.dolphin_error ? `<span class="late" role="alert">${esc(d.dolphin_error)}</span>` : ''}
+    </div>
     <div class="d-actions">
       <button class="ib" type="button" data-act="edit" aria-label="Editar conta" title="Editar">${ICON.edit}</button>
       <button class="ib" type="button" data-act="close" aria-label="Fechar detalhes">${ICON.x}</button>
     </div>
   </div>
 
-  <div class="sec">
+  `;
+  const mailbox = `<div class="grp"><span class="grp-title">E-mail · ${esc(prov)}</span>${credRow(a, 'mail_address', 'Endereço')}${credRow(a, 'mail_pass', 'Senha')}</div>`;
+  const proxyRow = `<dt>Proxy</dt><dd>${a.proxy?'Configurado · ':''}<button class="lnk blue" type="button" data-act="edit" data-focus="proxy">${a.proxy?'Alterar proxy':'Adicionar proxy'}</button></dd>`;
+  const tt = a.platform === 'tiktok';
+  const credentials = tt
+    ? `<div class="grp"><span class="grp-title">TikTok Ads</span>${credRow(a, 'tt_ads_login', 'Login')}${credRow(a, 'tt_ads_pass', 'Senha')}</div>`
+    : `<div class="grp"><span class="grp-title">Facebook</span>${credRow(a, 'fb_email', 'E-mail de login')}${credRow(a, 'fb_pass', 'Senha')}</div>`;
+  const quickAccess = `<div class="sec">
     <div class="cap-row"><h3 class="cap">Acesso rápido</h3><span>Uso de senhas fica na auditoria</span></div>
-    <div class="grp"><span class="grp-title">Facebook</span>${credRow(a, 'fb_email', 'E-mail de login')}${credRow(a, 'fb_pass', 'Senha')}</div>
-    <div class="grp"><span class="grp-title">E-mail · ${esc(prov)}</span>${credRow(a, 'mail_address', 'Endereço')}${credRow(a, 'mail_pass', 'Senha')}</div>
-  </div>
+    ${credentials}
+    ${!tt || a.mail_address || a.has_mail_pass ? mailbox : ''}
+  </div>`;
+  const passwordHistory = `<div class="sec"><h3 class="cap">Uso das senhas</h3>${d ? access : '<span class="muted">Carregando…</span>'}</div>`;
+  if (tt) return ops.drawer(a,head,hist,now,{quickAccess,passwordHistory,proxyRow,price:brl(a.price_cents)});
+  return `<aside class="card drawer" aria-label="Detalhes da conta">${head}
+  ${quickAccess}
 
   <div class="sec">
     <h3 class="cap">Mudar status</h3>
     <label><span class="sr">Motivo da mudança</span><input class="in" data-k="reason" data-model="reason" value="${esc(S.reason)}" placeholder="Motivo (fica no histórico)" maxlength="300"></label>
     <div class="moves">${STATUS.map(
-      (s) => `<button class="sb ${s.key === a.status ? `on st-${s.key}` : ''}" type="button" data-act="move" data-to="${s.key}" ${s.key === a.status ? 'disabled aria-pressed="true"' : 'aria-pressed="false"'}>${s.label}</button>`
+      (s) => `<button class="sb ${s.key === a.status ? `on st-${s.key}` : ''}" type="button" data-act="move" data-to="${s.key}" ${s.key === a.status || S.busy ? 'disabled' : ''} aria-pressed="${s.key === a.status}">${s.label}</button>`
     ).join('')}</div>
   </div>
 
@@ -737,10 +869,13 @@ function renderDrawer(now) {
   <div class="sec">
     <h3 class="cap">Ambiente</h3>
     <dl class="dl">
-      <dt>Proxy</dt><dd>${esc(a.proxy || '—')}</dd>
+      <dt>País de registro</dt><dd>${esc(a.registration_country || '—')}</dd>
+      <dt>Idioma</dt><dd>${esc(LANG_OPTIONS[a.language] || a.language || 'Português')}</dd>
+      ${proxyRow}
       <dt>Navegador</dt><dd>${esc(a.browser_profile || '—')}</dd>
       <dt>Dolphin</dt><dd>${a.dolphin_profile_id
-        ? `<span class="good">Perfil ${esc(a.dolphin_profile_id)}</span>`
+        ? `<span class="good">Perfil ${esc(a.dolphin_profile_id)}</span>
+          <button class="lnk blue" type="button" data-act="dolphin-facebook" data-id="${a.id}" ${S.busy?'disabled':''}>${busyTxt('dolphin-facebook','Marcar como Facebook','Atualizando…')}</button>`
         : '<span class="muted">Sem perfil</span>'}</dd>
       <dt>Telefone</dt><dd>${esc(a.phone || '—')}</dd>
       <dt>2FA</dt><dd><span class="${a.twofa ? '' : 'late'}">${a.twofa ? 'Ativo' : 'Pendente'}</span></dd>
@@ -770,12 +905,11 @@ function renderDrawer(now) {
   </div>
 
   <div class="sec">
-    <h3 class="cap">Anúncios</h3>
+    <h3 class="cap">Estrutura da conta</h3>
     <dl class="dl">
       <dt>Business Manager</dt><dd>${esc(a.bm || 'Ainda não vinculado')}</dd>
       <dt>Contas de anúncio</dt><dd>${a.ad_accounts ? `${a.ad_accounts} ${a.ad_accounts > 1 ? 'contas' : 'conta'}` : 'Nenhuma'}</dd>
       <dt>Página</dt><dd>${esc(a.page || 'Nenhuma')}</dd>
-      <dt>Limite de gasto</dt><dd>${esc(a.spend_limit || '—')}</dd>
       <dt>Aquecimento</dt><dd>${esc(warmTxt(a, now))}</dd>
       <dt>Responsável</dt><dd>${esc(a.owner || '—')}</dd>
     </dl>
@@ -787,7 +921,7 @@ function renderDrawer(now) {
   </div>
 
   <div class="sec"><h3 class="cap">Histórico de status</h3><ol class="hist">${hist}</ol></div>
-  <div class="sec"><h3 class="cap">Uso das senhas</h3>${d ? access : '<span class="muted">Carregando…</span>'}</div>
+  ${passwordHistory}
 </aside>`;
 }
 
@@ -798,15 +932,23 @@ async function loadWarmupPlans() {
     const d = await api('/api/warmup/plans');
     S.warmupPlans = d.plans;
     S.warmupLoaded = true;
-  } catch { /* ok */ }
+    S.warmupError = '';
+  } catch (e) { S.warmupError = e.message; }
 }
 
 async function loadAgentStatus() {
   try {
     const d = await api('/api/warmup/agent-status');
-    S.agentOnline = d.online;
+    S.agentOnline = !!d.online;
     S.agentLastHB = d.last_heartbeat;
-  } catch { /* ok */ }
+  } catch {
+    S.agentOnline = null;
+  }
+}
+
+function agentLabel() {
+  if (S.agentOnline === null) return 'Status do agente indisponível';
+  return S.agentOnline ? 'Agente online' : 'Agente offline';
 }
 
 function planForAccount(accountId) {
@@ -817,6 +959,12 @@ function donePlanForAccount(accountId) {
   return S.warmupPlans.find(p => p.account_id === accountId && p.status === 'done');
 }
 
+function failedPlanForAccount(accountId) {
+  if (planForAccount(accountId)) return null;
+  const latest = S.warmupPlans.find(p => p.account_id === accountId && ['done', 'failed'].includes(p.status));
+  return latest?.status === 'failed' ? latest : null;
+}
+
 const PHASE_LABELS = {
   warm_profile: 'Perfil',
   create_page: 'Criar Página',
@@ -825,9 +973,61 @@ const PHASE_LABELS = {
   done: 'Concluído'
 };
 
+function openHistory(id) {
+  showHistory(id, { plans: S.warmupPlans, api, esc, fmtDT, phases: PHASE_LABELS, icons: ICON });
+}
+
+function historyButton(plan) {
+  return plan ? `<button class="btn" type="button" data-act="warm-history" data-id="${plan.id}">Ver histórico</button>` : '';
+}
+
+function failedProgress(p) {
+  const day = p.day_current || 1;
+  const session = p.sessions_today + 1;
+  return `Dia ${day}/${p.day_total} · sessão ${session}/${p.sessions_per_day}`;
+}
+
+function failedSummary(p) {
+  const completed = `${p.completed_sessions} ${p.completed_sessions === 1 ? 'sessão concluída' : 'sessões concluídas'}`;
+  if (!(p.failed_duration_ms > 0)) return completed;
+  const minutes = Math.floor(p.failed_duration_ms / 60000);
+  return `${completed} · tentativa interrompida após ${minutes || 'menos de 1'} min`;
+}
+
+function recoverButton(p) {
+  if (planForAccount(p.account_id)) return '<small>Já há um plano ativo</small>';
+  if (donePlanForAccount(p.account_id)?.id > p.id) return '<small>Plano posterior concluído</small>';
+  if (!p.dolphin_profile_id) return '<small>Vincule o perfil do Dolphin</small>';
+  return `<button class="btn pri" type="button" data-act="warm-recover" data-id="${p.id}" ${S.busy ? 'disabled' : ''}>Retomar plano</button>`;
+}
+
+function recoverPlan(id) {
+  const plan = S.warmupPlans.find(p => p.id === id && p.status === 'failed');
+  if (!plan || S.busy) return;
+  const warning = `${plan.account_code} · Plano #${plan.id}\n${failedProgress(plan)}\n${failedSummary(plan)}\n\nAs sessões concluídas ficam salvas. A sessão interrompida pode repetir ações. Confira o histórico e feche o perfil em outros dispositivos antes de retomar.`;
+  const body = {};
+  if (plan.page_lookup || plan.page_id) {
+    const previous = plan.page_name || S.accounts.find(a => a.id === plan.account_id)?.page_name || '';
+    const binding = plan.page_lookup || 'ID ' + plan.page_id;
+    const target = `${warning}\n\nPágina vinculada · ${binding}\nNome no plano · ${previous || 'não informado'}\nO agente verificará a Página existente sem criar outra.`;
+    let name = plan.page_lookup;
+    if (name) {
+      if (!window.confirm(`${target}\n\nUsar “${name}” como nome da Página no plano e retomar?`)) return;
+    } else {
+      name = window.prompt(`${target}\n\nConfirme ou corrija o nome exato da Página para retomar este plano.`,previous)?.trim();
+      if (!name) return;
+    }
+    Object.assign(body,{page_name:name,previous_name:plan.page_name,page_url:plan.page_url});
+  } else if (!window.confirm(warning + '\n\nRetomar este plano?')) return;
+  return integAction('warm-recover',
+    () => api(`/api/warmup/plans/${id}/resume`, {method:'POST',body}),
+    'Plano retomado com o progresso salvo', loadWarmupPlans);
+}
+
 function renderDrawerWarmup(a) {
   const plan = planForAccount(a.id);
   const done = donePlanForAccount(a.id);
+  const failed = failedPlanForAccount(a.id);
   let body;
   if (plan) {
     const phaseLbl = PHASE_LABELS[plan.phase] || plan.phase;
@@ -855,8 +1055,19 @@ function renderDrawerWarmup(a) {
         <button class="btn" type="button" data-act="warm-cancel" data-id="${plan.id}" ${S.busy ? 'disabled' : ''}>Cancelar</button>
       </div>
     </div>`;
+  } else if (failed) {
+    body = `<div class="warm-info">
+      <strong>Plano #${failed.id} · ${esc(PHASE_LABELS[failed.phase] || failed.phase)}</strong>
+      <span>${esc(failedProgress(failed))}</span>
+      <small>${esc(failedSummary(failed))}</small>
+      <small class="late">${esc(failureMessage(failed.error))}</small>
+    </div>
+    <div class="row-actions">
+      ${recoverButton(failed)}
+      <button class="btn" type="button" data-act="warm-start" data-id="${a.id}" ${S.busy || !a.dolphin_profile_id ? 'disabled' : ''}>Novo plano</button>
+    </div>`;
   } else if (done) {
-    body = `<p class="ok-line">${ICON.check}<span>Pronto para anunciar · concluído em ${fmtDate(done.finished_at)}</span></p>`;
+    body = `<p class="ok-line">${ICON.check}<span>Aquecimento concluído em ${fmtDate(done.finished_at)}</span></p>`;
   } else {
     body = `<button class="btn pri" type="button" data-act="warm-start" data-id="${a.id}" ${S.busy || !a.dolphin_profile_id ? 'disabled' : ''}>${ICON.bulb}Iniciar aquecimento</button>
     ${!a.dolphin_profile_id ? '<small class="muted">Crie o perfil no Dolphin antes</small>' : ''}`;
@@ -864,6 +1075,7 @@ function renderDrawerWarmup(a) {
   return `<div class="sec">
     <h3 class="cap">Aquecimento</h3>
     ${body}
+    ${historyButton(plan || failed || done || S.warmupPlans.find(p => p.account_id === a.id))}
   </div>`;
 }
 
@@ -874,12 +1086,15 @@ function phaseOrder(phase) {
 function openWarmModal(accountId) {
   const a = S.accounts.find(x => x.id === accountId);
   if (!a) return;
+  const failed = failedPlanForAccount(accountId);
+  if (failed && !window.confirm(`Criar outro plano para ${a.code} começa do zero. Para manter o progresso do plano #${failed.id}, cancele e escolha “Retomar plano”.\n\nCriar novo plano?`)) return;
   S.warmModal = {
     account_id: accountId,
     day_total: 7,
     sessions_per_day: 2,
     session_duration: '30-45',
     interval_hours: 4,
+    language: a.language || 'pt',
     page_name: a.page_name || '',
     page_category: a.page_category || '',
     bm_name: a.bm_name || a.bm || '',
@@ -899,7 +1114,7 @@ async function saveWarmup() {
   m.err = '';
   render();
   try {
-    await api('/api/warmup/plans', {
+    const response = await api('/api/warmup/plans', {
       method: 'POST',
       body: {
         account_id: m.account_id,
@@ -913,13 +1128,12 @@ async function saveWarmup() {
         bm_name: m.bm_name || null
       }
     });
-    // save page/bm fields to account too
-    if (m.page_name || m.page_category || m.bm_name) {
-      await api(`/api/accounts/${m.account_id}`, {
-        method: 'PATCH',
-        body: { page_name: m.page_name || null, page_category: m.page_category || null, bm_name: m.bm_name || null }
-      }).catch(() => {});
-    }
+    if (!response.created?.length) throw new Error('Nenhum plano criado. Confira se a conta já tem um plano ativo.');
+    // save page/bm/language fields to account too
+    await api(`/api/accounts/${m.account_id}`, {
+      method: 'PATCH',
+      body: { page_name: m.page_name || null, page_category: m.page_category || null, bm_name: m.bm_name || null, language: m.language || 'pt' }
+    }).catch(() => {});
     S.warmModal = null;
     await Promise.all([loadWarmupPlans(), loadAccounts()]);
     render();
@@ -945,10 +1159,12 @@ function renderWarmModal() {
     <label class="fld">Sessões/dia<select class="in" data-wf="sessions_per_day">${opt(1, '1', m.sessions_per_day)}${opt(2, '2 (recomendado)', m.sessions_per_day)}${opt(3, '3', m.sessions_per_day)}</select></label>
     <label class="fld">Duração<select class="in" data-wf="session_duration">${opt('15-30', '15-30 min', m.session_duration)}${opt('30-45', '30-45 min (recomendado)', m.session_duration)}${opt('45-60', '45-60 min', m.session_duration)}</select></label>
     <label class="fld">Intervalo entre sessões<select class="in" data-wf="interval_hours">${[2, 3, 4, 5, 6, 8].map(h => opt(h, `${h} horas`, m.interval_hours)).join('')}</select></label>
+    <label class="fld">Idioma<select class="in" data-wf="language">${Object.entries(LANG_OPTIONS).map(([k, v]) => opt(k, v, m.language)).join('')}</select></label>
     <span class="grp-h">Dados da página e BM</span>
-    <label class="fld">Nome da página<input class="in" data-wf="page_name" value="${esc(m.page_name)}" placeholder="Ex.: Restaurante do João"></label>
-    <label class="fld">Categoria<input class="in" data-wf="page_category" value="${esc(m.page_category)}" placeholder="Ex.: Restaurante, Loja Online"></label>
-    <label class="fld">Nome do BM<input class="in" data-wf="bm_name" value="${esc(m.bm_name)}" placeholder="Ex.: Agência XYZ"></label>
+    <label class="fld">Nome da página<input class="in" data-wf="page_name" value="${esc(m.page_name)}" placeholder="Ex.: My Store, Ristorante Roma"></label>
+    <p class="full muted">Use o nome exato da Página. Se ela já existe, informe o ID em Contas → Página vinculada. A etapa só avança após conferir o acesso no Dolphin.</p>
+    <label class="fld">Categoria<select class="in" data-wf="page_category"><option value="">Selecione...</option>${FB_CATEGORIES.map(c => opt(c.key, c.label, m.page_category)).join('')}</select></label>
+    <label class="fld">Nome do BM<input class="in" data-wf="bm_name" value="${esc(m.bm_name)}" placeholder="Ex.: Agency XYZ"></label>
     <div class="full" style="background:var(--bg);border-radius:8px;padding:12px;font-size:13px;color:var(--muted)">
       <strong style="color:var(--text)">Cronograma:</strong> ${esc(presets[m.day_total] || '')}
     </div>
@@ -960,27 +1176,31 @@ function renderWarmModal() {
 }
 
 function renderAquecimento() {
+  if (S.warmupError) {
+    return `<header class="page-head"><h1>Aquecimento</h1><button class="btn" data-act="warm-refresh">Atualizar</button></header>
+      <div class="card empty">Não foi possível consultar os planos. ${esc(S.warmupError)}</div>`;
+  }
   if (!S.warmupLoaded) {
-    loadWarmupPlans().then(() => render());
-    loadAgentStatus().then(() => render());
     return '<header class="page-head"><div><h1>Aquecimento</h1></div></header><div class="card empty">Carregando…</div>';
   }
   const active = S.warmupPlans.filter(p => ['pending', 'running'].includes(p.status));
   const paused = S.warmupPlans.filter(p => p.status === 'paused');
   const done = S.warmupPlans.filter(p => p.status === 'done');
-  const failed = S.warmupPlans.filter(p => p.status === 'failed');
+  const failed = S.warmupPlans.filter(p => p.status === 'failed' && failedPlanForAccount(p.account_id) === p);
+  const archived = S.warmupPlans.filter(p => !['pending', 'running', 'paused', 'done'].includes(p.status) && !failed.includes(p));
 
   const planRow = (p) => {
     const phaseLbl = PHASE_LABELS[p.phase] || p.phase;
     const pct = p.day_total ? Math.round((p.day_current / p.day_total) * 100) : 0;
     return `<tr>
       <td><button class="lnk" type="button" data-act="open" data-id="${p.account_id}">${esc(p.account_code || '?')} · ${esc(p.account_name || '—')}</button></td>
-      <td>${esc(phaseLbl)}</td>
+      <td>${esc(phaseLbl)}${p.phase === 'warm_page' && !p.page_url?.trim() ? '<br><small class="late">Sem Página vinculada. Confira o ID em Contas.</small>' : ''}</td>
       <td>Dia ${p.day_current}/${p.day_total}</td>
       <td><div class="warm-bar sm"><div class="warm-fill" style="width:${pct}%"></div></div></td>
       <td>${p.current_step ? esc(p.current_step) : p.status === 'paused' ? 'Pausado' : '—'}</td>
       <td>${p.next_session_at ? fmtDT(p.next_session_at) : '—'}</td>
       <td class="row-actions">
+        ${historyButton(p)}
         ${p.status === 'paused'
           ? `<button class="btn" type="button" data-act="warm-resume" data-id="${p.id}" ${S.busy ? 'disabled' : ''}>Retomar</button>`
           : `<button class="btn" type="button" data-act="warm-pause" data-id="${p.id}" ${S.busy ? 'disabled' : ''}>Pausar</button>`}
@@ -990,46 +1210,56 @@ function renderAquecimento() {
   };
 
   return `<header class="page-head"><div><h1>Aquecimento</h1>
-    <p>Aquecimento automatizado de perfis via Dolphin Anty. ${active.length} ativo${active.length !== 1 ? 's' : ''}, ${paused.length} pausado${paused.length !== 1 ? 's' : ''}, ${done.length} concluído${done.length !== 1 ? 's' : ''}.</p></div>
+    <p>Facebook · Dolphin Anty. ${active.length} ativo${active.length !== 1 ? 's' : ''}, ${paused.length} pausado${paused.length !== 1 ? 's' : ''}, ${done.length} concluído${done.length !== 1 ? 's' : ''}.</p></div>
     <div class="head-actions">
-      <span class="${S.agentOnline ? 'good' : 'late'}">${S.agentOnline ? 'Agente online' : 'Agente offline'}${S.agentLastHB ? ` · ${agoShort(S.agentLastHB)}` : ''}</span>
+      <span class="${S.agentOnline ? 'good' : 'late'}">${agentLabel()}${S.agentLastHB ? ` · último sinal ${agoShort(S.agentLastHB)}` : ''}</span>
       <button class="btn" type="button" data-act="warm-refresh" ${S.busy ? 'disabled' : ''}>${ICON.refresh}Atualizar</button>
     </div></header>
+  ${ops.preparations()}
   ${active.length || paused.length ? `<section class="card" aria-label="Planos ativos">
     <div class="card-head"><div><h2>Ativos</h2></div></div>
     <div class="tbl"><table class="t">
       <thead><tr><th>Conta</th><th>Fase</th><th>Progresso</th><th style="width:15%"></th><th>Passo</th><th>Próxima</th><th>Ações</th></tr></thead>
       <tbody>${[...active, ...paused].map(planRow).join('')}</tbody>
     </table></div>
-  </section>` : '<div class="card empty">Nenhum aquecimento ativo. Inicie um pela tela de detalhes de uma conta.</div>'}
+  </section>` : '<div class="card empty">Nenhum aquecimento do Facebook ativo.</div>'}
   ${failed.length ? `<section class="card" aria-label="Falhas">
     <div class="card-head"><div><h2>Com falha</h2></div></div>
     <div class="tbl"><table class="t">
-      <thead><tr><th>Conta</th><th>Fase</th><th>Erro</th><th>Quando</th></tr></thead>
+      <thead><tr><th>Conta</th><th>Progresso</th><th>Erro</th><th>Quando</th><th>Ações</th></tr></thead>
       <tbody>${failed.map(p => `<tr>
-        <td><button class="lnk" type="button" data-act="open" data-id="${p.account_id}">${esc(p.account_code || '?')}</button></td>
-        <td>${esc(PHASE_LABELS[p.phase] || p.phase)}</td>
-        <td class="late">${esc(p.error || 'Erro desconhecido')}</td>
-        <td>${fmtDT(p.finished_at || p.created_at)}</td>
+        <td><button class="lnk" type="button" data-act="open" data-id="${p.account_id}">${esc(p.account_code || '?')}</button><br><small>Plano #${p.id}</small></td>
+        <td>${esc(PHASE_LABELS[p.phase] || p.phase)} · ${esc(failedProgress(p))}<br><small>${esc(failedSummary(p))}</small></td>
+        <td class="late" title="${esc(p.error || '')}">${esc(failureMessage(p.error))}</td>
+        <td>${fmtDT(p.failed_at || p.finished_at || p.created_at)}</td>
+        <td><div class="row-actions">${historyButton(p)}${recoverButton(p)}</div></td>
       </tr>`).join('')}</tbody>
     </table></div>
   </section>` : ''}
   ${done.length ? `<section class="card" aria-label="Concluídos">
     <div class="card-head"><div><h2>Concluídos</h2></div></div>
     <div class="tbl"><table class="t">
-      <thead><tr><th>Conta</th><th>Duração</th><th>Concluído em</th></tr></thead>
-      <tbody>${done.slice(0, 50).map(p => `<tr>
+      <thead><tr><th>Conta</th><th>Duração</th><th>Concluído em</th><th>Atividades</th></tr></thead>
+      <tbody>${done.map(p => `<tr>
         <td><button class="lnk" type="button" data-act="open" data-id="${p.account_id}">${esc(p.account_code || '?')} · ${esc(p.account_name || '—')}</button></td>
         <td>${p.day_total} dias</td>
         <td>${fmtDate(p.finished_at)}</td>
+        <td>${historyButton(p)}</td>
       </tr>`).join('')}</tbody>
     </table></div>
+  </section>` : ''}
+  ${archived.length ? `<section class="card"><div class="card-head"><h2>Planos anteriores</h2></div>
+    <div class="tbl"><table class="t"><thead><tr><th>Conta</th><th>Início</th><th>Resultado</th><th>Ações</th></tr></thead>
+    <tbody>${archived.map(p => `<tr><td>${esc(p.account_code)} · Plano #${p.id}</td><td>${fmtDT(p.started_at || p.created_at)}</td>
+      <td>${p.status === 'failed' ? `Falhou · ${esc(failedProgress(p))}<br><small>${esc(failedSummary(p))}</small>` : 'Cancelado'}</td>
+      <td><div class="row-actions">${historyButton(p)}${p.status === 'failed' ? recoverButton(p) : ''}</div></td></tr>`).join('')}</tbody></table></div>
   </section>` : ''}`;
 }
 
 function renderContas(now) {
-  return `<header class="page-head"><div><h1>Contas do Facebook</h1><p>Status, acessos e histórico de cada perfil usado nos anúncios.</p></div>
+  return `<header class="page-head"><div><h1>Contas</h1><p>Cadastre os perfis, acompanhe a preparação e veja quais contas estão prontas para entrega.</p></div>
     <button class="btn pri" type="button" data-act="new">${ICON.plus}Nova conta</button></header>
+  <div class="op-tabs" role="group" aria-label="Plataforma">${[['','Todas'],['facebook','Facebook'],['tiktok','TikTok']].map(([k,name])=>`<button type="button" data-act="platform" data-platform="${k}" aria-pressed="${S.platform===k}">${name}</button>`).join('')}</div>
   ${renderKpis(now)}
   <div class="split">${renderList(now)}${renderDrawer(now)}</div>`;
 }
@@ -1101,11 +1331,11 @@ function supplierStats() {
       const fast = fastPool.reduce((m, g) => (g.lifeAvg < m.lifeAvg ? g : m));
       insights.push({ title: 'Bloqueia mais rápido', color: '#c8322b', name: fast.name, text: `Contas bloqueadas em média ${Math.round(fast.lifeAvg)} dias depois do cadastro.` });
     }
-    insights.push({ title: 'Melhor aproveitamento', color: '#1f7a4a', name: best.name, text: `${pct(best.ativas, best.n)}% prontas ou anunciando (${best.ativas} de ${best.n}).` });
+    insights.push({ title: 'Melhor aproveitamento', color: '#1f7a4a', name: best.name, text: `${pct(best.ativas, best.n)}% prontas ou entregues (${best.ativas} de ${best.n}).` });
     if (costPool.length) {
       const cheap = costPool.reduce((m, g) => (g.costN < m.costN ? g : m));
       cheap.costCls = 'good';
-      insights.push({ title: 'Menor custo por conta ativa', color: '#1f7a4a', name: cheap.name, text: `${cheap.cost} por conta pronta ou anunciando, pagando em média ${cheap.avg} por conta.` });
+      insights.push({ title: 'Menor custo por conta ativa', color: '#1f7a4a', name: cheap.name, text: `${cheap.cost} por conta pronta ou entregue, pagando em média ${cheap.avg} por conta.` });
       if (worst.bloq) {
         tip =
           cheap.name !== worst.name
@@ -1153,7 +1383,7 @@ function renderFornecedores() {
   ${insights.length ? `<div class="ins">${insights.map((i) => `<div class="ins-card"><span class="lbl"><span class="sw" style="background:${i.color}"></span>${esc(i.title)}</span><span class="name">${esc(i.name)}</span><span class="txt">${esc(i.text)}</span></div>`).join('')}</div>` : ''}
   ${tip ? `<div class="tip">${ICON.bulb}<div><strong>${esc(tip)}</strong><small>Os destaques só consideram fornecedores com 5 contas ou mais.</small></div></div>` : ''}
   <section class="card" aria-label="Comparativo de fornecedores">
-    <div class="legend"><strong>Distribuição das contas</strong>${SEG.map((s) => `<span><span class="sw" style="background:${s.color}"></span>${s.key === 'ativas' ? 'Ativas (prontas + anunciando)' : s.key === 'preparo' ? 'Em preparo (configuração + aquecimento)' : s.label}</span>`).join('')}</div>
+    <div class="legend"><strong>Distribuição das contas</strong>${SEG.map((s) => `<span><span class="sw" style="background:${s.color}"></span>${s.key === 'ativas' ? 'Ativas (prontas + entregues)' : s.key === 'preparo' ? 'Em preparo (configuração + aquecimento)' : s.label}</span>`).join('')}</div>
     <div class="tbl"><table class="t wide">
       <thead><tr>
         <th scope="col" style="width:16%">Fornecedor</th>
@@ -1170,7 +1400,7 @@ function renderFornecedores() {
       <tbody>${rows.map((g) => row(g, false)).join('')}</tbody>
       <tfoot>${row(total, true)}</tfoot>
     </table></div>
-    <p class="note">Custo por conta ativa = valor pago pelas contas que já saíram do preparo ÷ contas prontas ou anunciando hoje. Contas sem valor informado ficam fora dos cálculos de valor.</p>
+    <p class="note">Custo por conta ativa = valor pago pelas contas que já saíram do preparo ÷ contas prontas ou entregues hoje. Contas sem valor informado ficam fora dos cálculos de valor.</p>
   </section>`;
 }
 
@@ -1185,7 +1415,7 @@ function renderAuditoria() {
           ? `<div class="change">${e.from_status ? chip(e.from_status) : '<span class="chip st-total"><i></i>Nova conta</span>'}<span aria-hidden="true" class="muted">→</span><span class="sr">para</span>${chip(e.to_status)}</div>`
           : e.kind === 'config'
             ? `<span class="act">${ICON.gear}${esc(e.action)}</span>`
-            : `<span class="act">${ICON.key}${e.action === 'copy' ? 'Copiou' : 'Visualizou'} ${e.field === 'fb_pass' ? 'senha do Facebook' : 'senha do e-mail'}</span>`;
+        : `<span class="act">${ICON.key}${passwordEvent(e)}</span>`;
       const conta = e.account_id
         ? `<div class="cell-2"><button class="lnk" type="button" data-act="open" data-id="${e.account_id}">${esc(e.name)}</button><small>${esc(e.code)}</small></div>`
         : '<span class="muted">Integrações</span>';
@@ -1231,7 +1461,7 @@ function money(cents, currency) {
 
 async function loadIntegrations() {
   try {
-    S.integ = await api('/api/integrations');
+    [S.integ] = await Promise.all([api('/api/integrations'), loadAgentStatus()]);
     S.integErr = '';
   } catch (e) {
     S.integErr = e.message;
@@ -1359,18 +1589,19 @@ function renderDolphinCard(I) {
         <button class="btn pri" type="button" data-act="dolphin-save" ${S.busy ? 'disabled' : ''}>${busyTxt('dolphin-save', 'Salvar token', 'Verificando…')}</button>
       </div>`;
   } else {
-    body = `<p class="ok-line">${ICON.check}<span>Dolphin Anty conectado. Perfis são criados automaticamente ao cadastrar contas.</span></p>
+    body = `<p class="ok-line">${ICON.check}<span>Dolphin Anty conectado.</span></p>
+      <p>Ao mudar o status na Central, o perfil vinculado recebe o mesmo status no Dolphin. A Central cria os status que faltarem e mantém as tags.</p>
       <div class="row-actions">
         <button class="btn" type="button" data-act="dolphin-test" ${S.busy ? 'disabled' : ''}>${ICON.send}${busyTxt('dolphin-test', 'Testar conexão', 'Testando…')}</button>
         <button class="btn" type="button" data-act="dolphin-remove" ${S.busy ? 'disabled' : ''}>Desconectar</button>
       </div>
       <div class="toggles">
         <label class="toggle"><input type="checkbox" data-dolphin-setting="auto_create" ${d.auto_create ? 'checked' : ''} ${S.busy ? 'disabled' : ''}>
-          <span><strong>Criar perfil no Dolphin automaticamente</strong><small>Ao cadastrar uma nova conta, cria o perfil no navegador com as tags (código, nome, status, BM, responsável, fornecedor) e o proxy.</small></span></label>
+          <span><strong>Criar perfil no Dolphin automaticamente</strong><small>Usa o ícone da plataforma e o proxy do cadastro, se informado. No TikTok, indica “Com usuário” ou “Sem usuário”.</small></span></label>
       </div>`;
   }
   return `<section class="card" aria-label="Dolphin Anty">
-    <div class="card-head"><div><h2>Dolphin Anty</h2><p>Cria um perfil de navegador para cada conta, com tags e proxy.</p></div></div>
+    <div class="card-head"><div><h2>Dolphin Anty</h2><p>Perfis de navegador para Facebook e TikTok.</p></div></div>
     <div class="card-body">${body}</div>
   </section>`;
 }
@@ -1379,7 +1610,7 @@ function renderAgentCard() {
   return `<section class="card" aria-label="Agente de aquecimento">
     <div class="card-head"><div><h2>Agente de aquecimento</h2><p>Roda ao lado do Dolphin Anty, aquece os perfis automaticamente.</p></div></div>
     <div class="card-body">
-      <p class="${S.agentOnline ? 'ok-line' : ''}">${S.agentOnline ? ICON.check : ''}<span>${S.agentOnline ? 'Agente online' : 'Agente offline'}${S.agentLastHB ? ` · último sinal ${agoShort(S.agentLastHB)}` : ''}</span></p>
+      <p class="${S.agentOnline ? 'ok-line' : ''}">${S.agentOnline ? ICON.check : ''}<span>${agentLabel()}${S.agentLastHB ? ` · último sinal ${agoShort(S.agentLastHB)}` : ''}</span></p>
       <div class="row-actions">
         <button class="btn pri" type="button" data-act="agent-token" ${S.busy ? 'disabled' : ''}>${busyTxt('agent-token', 'Gerar novo token', 'Gerando…')}</button>
       </div>
@@ -1402,7 +1633,7 @@ function renderAdCard(I) {
   const pages = Math.max(1, Math.ceil(list.length / AD_PER_PAGE));
   S.adPage = Math.min(S.adPage || 0, pages - 1);
   const slice = list.slice(S.adPage * AD_PER_PAGE, S.adPage * AD_PER_PAGE + AD_PER_PAGE);
-  const perfis = [...S.accounts].sort((a, b) => String(a.code).localeCompare(String(b.code), 'pt-BR', { numeric: true }));
+  const perfis = S.accounts.filter(a=>a.platform==='facebook').sort((a, b) => String(a.code).localeCompare(String(b.code), 'pt-BR', { numeric: true }));
   const options = (sel) =>
     `<option value="" ${sel ? '' : 'selected'}>Não vinculado</option>` +
     perfis.map((p) => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${esc(p.code)} · ${esc(p.name)}</option>`).join('');
@@ -1477,6 +1708,7 @@ function renderIntegracoes() {
   const hasTg = I.telegram.configured && !!I.telegram.chat_id;
   const linked = I.ad_accounts.filter((x) => x.account_id).length;
   return `${head}
+  ${I.last_run?.dolphin_error ? `<p class="late">${esc(I.last_run.dolphin_error)}</p>` : ''}
   <ol class="steps card">
     ${stepItem(1, hasMeta, 'Conectar a Meta', hasMeta ? `${I.connections.length} Business Manager${I.connections.length > 1 ? 's' : ''} conectado${I.connections.length > 1 ? 's' : ''}` : 'Cole o token do Business Manager')}
     ${stepItem(2, hasTg, 'Conectar o Telegram', hasTg ? `Alertas em ${esc(I.telegram.chat_title)}` : 'Crie o bot e escolha o grupo')}
@@ -1547,37 +1779,70 @@ async function saveMeta() {
 
 function field(key, label, opts = {}) {
   const f = S.modal.form;
+  const type = opts.secret ? 'password' : opts.type;
   const cls = opts.full ? 'fld full' : 'fld';
-  const attrs = `class="in${opts.mono ? ' mono' : ''}" data-k="f-${key}" data-f="${key}"`;
+  const attrs = `class="in${opts.mono ? ' mono' : ''}" data-k="f-${key}" data-f="${key}"${opts.disabled?' disabled':''}` +
+    (key==='proxy' ? ` aria-describedby="proxy-error proxy-hint" aria-invalid="${!!S.modal.proxyError}"` : '');
   if (opts.select) {
     return `<label class="${cls}">${label}<select ${attrs}>${opts.select.map(([v, l]) => `<option value="${esc(v)}" ${f[key] === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
   }
   if (opts.textarea) return `<label class="${cls}">${label}<textarea ${attrs} rows="3" maxlength="5000">${esc(f[key])}</textarea></label>`;
-  return `<label class="${cls}">${label}<input ${attrs} value="${esc(f[key])}" ${opts.type ? `type="${opts.type}"` : ''} ${opts.list ? `list="${opts.list}"` : ''} placeholder="${esc(opts.ph || '')}" ${opts.secret ? 'autocomplete="off" spellcheck="false"' : ''} ${opts.inputmode ? `inputmode="${opts.inputmode}"` : ''}></label>`;
+  return `<label class="${cls}">${label}<input ${attrs} value="${esc(f[key])}" ${type ? `type="${type}"` : ''} ${opts.list ? `list="${opts.list}"` : ''} placeholder="${esc(opts.ph || '')}" ${opts.secret ? 'autocomplete="off" spellcheck="false"' : ''} ${opts.inputmode ? `inputmode="${opts.inputmode}"` : ''}></label>`;
 }
 
 function renderModal() {
   const m = S.modal;
   if (!m) return '';
   const isNew = m.mode === 'new';
+  const tt = m.form.platform === 'tiktok';
+  const hasProxy = !isNew && !!current()?.proxy;
   const sup = hostOf(m.form.supplier_url);
   const keepPh = (has) => (has ? 'Cadastrada · em branco mantém a atual' : 'Ainda não cadastrada');
   return `<div class="overlay"><form class="dialog" id="acc-form" aria-label="${isNew ? 'Cadastrar nova conta' : 'Editar conta'}" novalidate>
   <div class="dialog-head"><div><h2>${isNew ? 'Cadastrar nova conta' : 'Editar conta'}</h2><p>${isNew ? 'O código é gerado sozinho se você deixar em branco.' : 'Senhas em branco continuam as mesmas.'}</p></div>
     <button class="ib" type="button" data-act="modal-close" aria-label="Fechar">${ICON.x}</button></div>
   <div class="form-grid">
+    ${isNew?field('platform','Plataforma',{select:[['facebook','Facebook'],['tiktok','TikTok']],full:true}):''}
     ${field('name', 'Nome do perfil *', { ph: 'Ex.: Mariana Costa' })}
-    ${field('code', 'Código', { ph: 'Automático (FB-001…)' })}
-    ${isNew ? field('status', 'Status inicial', { select: STATUS.map((s) => [s.key, s.label]) }) : ''}
+    ${field('code', 'Código', { ph: tt?'Automático (TT-001…)':'Automático (FB-001…)' })}
+    ${field('registration_country','País de registro',{ph:'Ex.: Brasil'})}
+    <label class="fld">Idioma<select class="in" data-f="language">${Object.entries(LANG_OPTIONS).map(([k,v])=>`<option value="${k}" ${m.form.language===k?'selected':''}>${esc(v)}</option>`).join('')}</select></label>
     ${field('phone', 'Telefone', { ph: '+55 11 9…', type: 'tel' })}
+    <span class="grp-h">Operação</span>
+    ${field('proxy',hasProxy?'Proxy · configurado':'Proxy',{type:'password',secret:true,disabled:m.form.clear_proxy,ph:hasProxy?'Em branco mantém o atual':'Endereço do proxy (opcional)'})}
+    ${field('owner', 'Responsável', { list: 'dl-owner' })}
+    <p class="form-err" id="proxy-error" role="alert" ${m.proxyError?'':'hidden'}>${esc(m.proxyError)}</p>
+    <span class="hint" id="proxy-hint">Use host:porta ou host:porta:usuário:senha. Cada combinação de endereço e porta é exclusiva de uma conta.</span>
+    ${hasProxy?`<label class="check full"><input type="checkbox" data-f="clear_proxy" ${m.form.clear_proxy?'checked':''}>Remover proxy</label>`:''}
+    ${tt && m.dolphinId ? `<label class="fld">Perfil do navegador<input class="in" value="Dolphin · ${esc(m.dolphinId)}" readonly></label>` :
+      field('browser_profile','Perfil do navegador',{ph:tt?'Referência manual (opcional)':'Ex.: Perfil isolado #125'})}
+    <label class="check"><input type="checkbox" data-f="twofa" data-k="f-twofa" ${m.form.twofa ? 'checked' : ''}>2FA ativado</label>
+    ${tt && !m.dolphinId ? '<span class="hint">Para criar o perfil automaticamente, deixe “Perfil do navegador” em branco. Uma referência manual só salva os dados na Central.</span>' : ''}
 
+    ${tt ? `
+    <span class="grp-h">Acesso ao TikTok Ads (opcional)</span>
+    ${field('tt_ads_login','Login do TikTok Ads',{ph:'E-mail, telefone ou usuário'})}
+    ${field('tt_ads_pass','Senha do TikTok Ads',{mono:true,secret:true,disabled:m.form.clear_tt_ads_pass,ph:isNew?'':keepPh(m.hasAds)})}
+    <span class="hint">Use o acesso ao Ads Manager. O @ do perfil e a senha do e-mail ficam separados.</span>
+    ${m.hasAds?`<label class="check full"><input type="checkbox" data-f="clear_tt_ads_pass" ${m.form.clear_tt_ads_pass?'checked':''}>Remover senha do TikTok Ads</label>`:''}
+    ${isNew?`<span class="grp-h">TikTok · dados opcionais</span>
+    ${field('handle','Usuário TikTok (opcional)',{ph:'@marca',full:true})}
+    <span class="hint">Pode deixar em branco e adicionar o @ depois. O perfil no Dolphin será identificado como “Sem usuário” ou “Com usuário”.</span>
+    ${field('advertiser','ID do anunciante',{inputmode:'numeric'})}
+    ${field('center','Business Center')}`:''}
+    ` : `
     <span class="grp-h">Facebook</span>
     ${field('fb_email', 'E-mail de login', { ph: 'perfil@gmail.com' })}
     ${field('fb_pass', 'Senha do Facebook', { mono: true, secret: true, ph: isNew ? '' : keepPh(m.hasFb) })}
+    ${field('bm', 'Business Manager', { list: 'dl-bm' })}
+    ${field('page', 'Página vinculada (ID numérico ou link com ID)')}
+    ${field('ad_accounts', 'Contas de anúncio', { type: 'number' })}
+    ${isNew ? field('status', 'Status inicial', { select: STATUS.map((s) => [s.key, s.label]) }) : ''}
+    `}
 
     <span class="grp-h">Caixa de e-mail</span>
     ${field('mail_provider', 'Provedor', { select: PROVIDERS.map((p) => [p, p]) })}
-    ${field('mail_address', 'Endereço do e-mail', { ph: 'Em branco = mesmo do Facebook' })}
+    ${field('mail_address', 'Endereço do e-mail', { ph: tt?'Opcional':'Em branco = mesmo do Facebook' })}
     ${field('mail_pass', 'Senha do e-mail', { mono: true, secret: true, ph: isNew ? '' : keepPh(m.hasMail) })}
 
     <span class="grp-h">Fornecedor</span>
@@ -1585,17 +1850,8 @@ function renderModal() {
     ${sup ? `<span class="hint">Vai entrar na análise como <strong>${esc(sup)}</strong></span>` : ''}
     ${field('price', 'Valor pago (R$)', { ph: '0,00', inputmode: 'decimal' })}
 
-    <span class="grp-h">Operação</span>
-    ${field('bm', 'Business Manager', { list: 'dl-bm' })}
-    ${field('owner', 'Responsável', { list: 'dl-owner' })}
-    ${field('proxy', 'Proxy', { ph: 'socks5:host:porta:user:senha ou socks5://user:senha@host:porta' })}
-    ${field('browser_profile', 'Perfil do navegador', { ph: 'Ex.: Perfil isolado #125' })}
-    ${field('page', 'Página vinculada')}
-    ${field('ad_accounts', 'Contas de anúncio', { type: 'number' })}
-    ${field('spend_limit', 'Limite de gasto', { ph: 'Ex.: R$ 250/dia' })}
-    <label class="check"><input type="checkbox" data-f="twofa" data-k="f-twofa" ${m.form.twofa ? 'checked' : ''}>2FA ativado</label>
     ${field('notes', 'Notas', { full: true, textarea: true })}
-    <div class="lock-note">${ICON.lock}<span>As senhas são criptografadas antes de ir para o banco. Cada vez que alguém mostra ou copia uma senha, isso fica na auditoria.</span></div>
+    <div class="lock-note">${ICON.lock}<span>A Central criptografa as senhas e o proxy. A auditoria registra cada consulta ou cópia de senha.</span></div>
     ${m.err ? `<p class="form-err" role="alert">${esc(m.err)}</p>` : ''}
   </div>
   <datalist id="dl-bm">${uniq(S.accounts.map((a) => a.bm)).map((v) => `<option value="${esc(v)}"></option>`).join('')}</datalist>
@@ -1649,6 +1905,13 @@ function render() {
 // ---------------------------------------------------------------- eventos
 
 const ACTIONS = {
+  ops: ops.act,
+  platform: el=>{
+    S.openId=null;
+    S.detail=null;
+    clearReveal();
+    setFilter({platform:el.dataset.platform,fCountry:'',fBm:'',fSupplier:'',fOwner:'',fStatus:'',q:'',late:false});
+  },
   view: (el) => {
     S.view = el.dataset.view;
     if (S.view === 'auditoria') {
@@ -1661,8 +1924,8 @@ const ACTIONS = {
     }
     if (S.view === 'aquecimento') {
       S.warmupLoaded = false;
-      loadWarmupPlans().then(() => render());
-      loadAgentStatus().then(() => render());
+      S.warmupError = '';
+      Promise.all([loadAccounts(),loadWarmupPlans(),loadAgentStatus()]).catch(e=>toast(e.message)).then(render);
     }
     render();
     window.scrollTo(0, 0);
@@ -1681,7 +1944,7 @@ const ACTIONS = {
     render();
   },
   'clear-sup': () => setFilter({ fSupplier: '' }),
-  'clear-filters': () => setFilter({ q: '', fStatus: '', fBm: '', fOwner: '', fSupplier: '', late: false }),
+  'clear-filters': () => setFilter({ q: '', fStatus: '', fCountry: '', fBm: '', fOwner: '', fSupplier: '', late: false }),
   prev: () => {
     S.page = Math.max(0, S.page - 1);
     render();
@@ -1708,7 +1971,7 @@ const ACTIONS = {
   },
   'sup-view': (el) => {
     S.view = 'contas';
-    setFilter({ fSupplier: el.dataset.sup, fStatus: '', fBm: '', fOwner: '', q: '', late: false });
+    setFilter({ fSupplier: el.dataset.sup, fStatus: '', fCountry: '', fBm: '', fOwner: '', q: '', late: false });
     window.scrollTo(0, 0);
   },
   'audit-more': () => loadAudit(true),
@@ -1716,7 +1979,7 @@ const ACTIONS = {
     integAction(
       'sync',
       () => api('/api/integrations/sync', { method: 'POST', body: {} }),
-      (r) => (r.summary.failed ? 'Verificação feita, mas alguma conexão falhou. Veja o aviso.' : `Verificado: ${r.summary.accounts} contas de anúncio`),
+      (r) => r.summary.dolphin_error || (r.summary.failed ? 'Verificação feita, mas alguma conexão falhou. Veja o aviso.' : `Verificado: ${r.summary.accounts} contas de anúncio`),
       loadAccounts
     ),
   'meta-new': () => {
@@ -1802,16 +2065,35 @@ const ACTIONS = {
     if (!window.confirm('Desconectar o Dolphin Anty?\n\nOs perfis já criados continuam no Dolphin, mas novos não serão criados automaticamente.')) return;
     integAction('dolphin-remove', () => api('/api/integrations/dolphin/remove', { method: 'POST', body: {} }), 'Dolphin desconectado');
   },
+  'dolphin-status': (el) => {
+    const id = Number(el.dataset.id);
+    return integAction(
+      'dolphin-status',
+      () => api(`/api/accounts/${id}/dolphin/status`, { method:'POST', body:{} }),
+      'Status sincronizado no Dolphin',
+      async () => { if (S.openId === id) await loadDetail(id); }
+    );
+  },
+  'dolphin-facebook': (el) => integAction(
+    'dolphin-facebook',
+    () => api(`/api/accounts/${Number(el.dataset.id)}/dolphin/sync`, { method:'POST', body:{} }),
+    'Perfil marcado como Facebook no Dolphin'
+  ),
   'dolphin-create': (el) => {
     const id = Number(el.dataset.id);
     integAction(
       'dolphin-create',
       () => api(`/api/accounts/${id}/dolphin`, { method: 'POST', body: {} }),
-      'Perfil criado no Dolphin',
-      async () => { if (S.openId === id) await loadDetail(id); await loadAccounts(); }
+      (r) => r.dolphin_error ? `Perfil criado. ${r.dolphin_error}` : 'Perfil criado no Dolphin',
+      async (r) => {
+        if (S.openId === id) await loadDetail(id);
+        if (r.dolphin_error && S.detail?.account.id === id) S.detail.dolphin_error = r.dolphin_error;
+        await loadAccounts();
+      }
     );
   },
   'warm-start': (el) => openWarmModal(Number(el.dataset.id)),
+  'warm-recover': (el) => recoverPlan(Number(el.dataset.id)),
   'warm-close': () => { S.warmModal = null; render(); },
   'warm-pause': (el) => integAction('warm-pause', () => api(`/api/warmup/plans/${el.dataset.id}/pause`, { method: 'POST', body: {} }), 'Aquecimento pausado', loadWarmupPlans),
   'warm-resume': (el) => integAction('warm-resume', () => api(`/api/warmup/plans/${el.dataset.id}/resume`, { method: 'POST', body: {} }), 'Aquecimento retomado', loadWarmupPlans),
@@ -1819,10 +2101,9 @@ const ACTIONS = {
     if (!window.confirm('Cancelar este aquecimento? Ele não pode ser retomado depois.')) return;
     integAction('warm-cancel', () => api(`/api/warmup/plans/${el.dataset.id}/cancel`, { method: 'POST', body: {} }), 'Aquecimento cancelado', loadWarmupPlans);
   },
+  'warm-history': el => openHistory(Number(el.dataset.id)),
   'warm-refresh': () => {
-    S.warmupLoaded = false;
-    render();
-    Promise.all([loadWarmupPlans(), loadAgentStatus()]).then(() => render());
+    Promise.all([loadWarmupPlans(), loadAgentStatus(), loadAccounts()]).then(() => render()).catch(e=>toast(e.message));
   },
   'agent-token': () => {
     if (!window.confirm('Gerar um novo token? O anterior será invalidado.')) return;
@@ -1877,6 +2158,7 @@ document.addEventListener('input', (ev) => {
     S.drafts[el.dataset.inline] = el.value;
   } else if (el.dataset.f && S.modal && el.type !== 'checkbox') {
     S.modal.form[el.dataset.f] = el.value;
+    if (el.dataset.f === 'proxy') scheduleProxyCheck(S.modal);
     if (el.dataset.f === 'supplier_url') {
       // atualiza a dica "vai entrar na análise como" sem perder o foco
       render();
@@ -1898,13 +2180,14 @@ document.addEventListener('change', (ev) => {
     const list = filtered(now);
     const slice = list.slice(S.page * PER_PAGE, S.page * PER_PAGE + PER_PAGE);
     for (const a of slice) {
+      if (a.platform !== 'facebook') continue;
       if (el.checked) S.sel.add(a.id);
       else S.sel.delete(a.id);
     }
     return render();
   }
   const model = el.dataset.model;
-  if (model === 'fBm' || model === 'fOwner') return setFilter({ [model]: el.value });
+  if (model === 'fCountry' || model === 'fBm' || model === 'fOwner') return setFilter({ [model]: el.value });
   if (model === 'bulkTo') {
     S.bulkTo = el.value;
     return render();
@@ -1935,8 +2218,23 @@ document.addEventListener('change', (ev) => {
       loadAccounts
     );
   }
+  if (el.dataset.f === 'platform' && S.modal?.mode === 'new') {
+    const {name,owner,notes,registration_country}=S.modal.form;
+    S.modal.form={...blankForm(),name,owner,notes,registration_country,platform:el.value};
+    S.modal.err='';
+    scheduleProxyCheck(S.modal);
+    return render();
+  }
   if (el.dataset.f && S.modal) {
     S.modal.form[el.dataset.f] = el.type === 'checkbox' ? el.checked : el.value;
+    if (el.dataset.f === 'clear_proxy') {
+      scheduleProxyCheck(S.modal);
+      render();
+    }
+    if (el.dataset.f === 'clear_tt_ads_pass') {
+      S.modal.form.tt_ads_pass = '';
+      render();
+    }
   }
 });
 
@@ -1952,6 +2250,13 @@ document.addEventListener('submit', (ev) => {
     saveWarmup();
   }
 });
+
+// Refresh only read-only views. Preserve edits in progress.
+setInterval(() => {
+  if (document.hidden || document.querySelector('dialog[open], .overlay') || S.busy) return;
+  if (S.view === 'aquecimento') Promise.all([loadAccounts(),loadWarmupPlans(),loadAgentStatus()]).then(render).catch(e=>toast(e.message));
+  else if (S.view === 'contas' && current()?.platform==='tiktok') loadDetail(S.openId).then(render).catch(e=>toast(e.message));
+}, 60000);
 
 // ---------------------------------------------------------------- início
 

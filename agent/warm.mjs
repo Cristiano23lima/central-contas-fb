@@ -1,4 +1,6 @@
 import puppeteer from 'puppeteer-core';
+import { pathToFileURL } from 'node:url';
+import { createReport } from './history.mjs';
 import browse from './routines/browse.mjs';
 import facebook from './routines/facebook.mjs';
 import createPage from './routines/create-page.mjs';
@@ -12,12 +14,8 @@ const DOLPHIN_PORT = process.env.DOLPHIN_PORT || '3001';
 const DOLPHIN_TOKEN = process.env.DOLPHIN_TOKEN;
 const CF_ACCESS_CLIENT_ID = process.env.CF_ACCESS_CLIENT_ID;
 const CF_ACCESS_CLIENT_SECRET = process.env.CF_ACCESS_CLIENT_SECRET;
+const MAX_CONCURRENT = Math.max(1, Math.min(10, Number(process.env.MAX_CONCURRENT) || 3));
 const POLL_INTERVAL = 30000;
-
-if (!CENTRAL_URL || !AGENT_TOKEN) {
-  console.error('Defina CENTRAL_URL e AGENT_TOKEN no .env');
-  process.exit(1);
-}
 
 const dolphinUrl = `http://localhost:${DOLPHIN_PORT}/v1.0`;
 
@@ -27,6 +25,9 @@ async function centralApi(method, path, body) {
   if (CF_ACCESS_CLIENT_ID) headers['CF-Access-Client-Id'] = CF_ACCESS_CLIENT_ID;
   if (CF_ACCESS_CLIENT_SECRET) headers['CF-Access-Client-Secret'] = CF_ACCESS_CLIENT_SECRET;
   const init = { method, headers };
+  headers['X-Page-Check'] = '1';
+  if (path === '/api/warmup/agent/session') init.signal = AbortSignal.timeout(30000);
+  if (path === '/api/warmup/agent/heartbeat') init.signal = AbortSignal.timeout(15000);
   if (body) init.body = JSON.stringify(body);
   const res = await fetch(url, init);
   if (!res.ok) {
@@ -39,6 +40,7 @@ async function centralApi(method, path, body) {
 async function dolphinApi(method, path, body) {
   const url = `${dolphinUrl}${path}`;
   const init = { method, headers: { 'Content-Type': 'application/json' } };
+  if (path.endsWith('/stop')) init.signal = AbortSignal.timeout(90000);
   if (body) init.body = JSON.stringify(body);
   const res = await fetch(url, init);
   if (!res.ok) {
@@ -61,24 +63,85 @@ async function loginDolphin() {
   }
 }
 
-async function startProfile(profileId) {
-  const data = await dolphinApi('GET', `/browser_profiles/${profileId}/start?automation=1`);
-  const auto = data.automation;
-  if (!auto || !auto.port) throw new Error('Resposta sem porta de automação');
-  return { port: auto.port, wsEndpoint: auto.wsEndpoint };
+// O relatório usa o mesmo started_at em cada envio. Uma falha de rede não
+// deve fazer o agente abrir o perfil novamente para repetir a sessão.
+const pendingReports = new Map();
+
+async function sendSessionReport(payload, send = centralApi) {
+  try {
+    const result = await send('POST', '/api/warmup/agent/session', payload);
+    if (!(result?.done || result?.failed || result?.duplicate || result?.recorded || result?.next_session_at)) {
+      throw new Error('Resposta da Central sem confirmação do registro');
+    }
+    pendingReports.delete(payload.plan_id);
+    return result;
+  } catch (e) {
+    pendingReports.set(payload.plan_id, payload);
+    console.error(`Plano #${payload.plan_id} suspenso neste agente até a Central receber o relatório:`, e.message);
+    return null;
+  }
 }
 
-async function stopProfile(profileId) {
-  try {
-    await dolphinApi('GET', `/browser_profiles/${profileId}/stop`);
-  } catch (e) {
-    console.warn(`Erro ao parar perfil ${profileId}:`, e.message);
+export async function flushPendingReports(send = centralApi) {
+  await Promise.all([...pendingReports.values()].map(payload => sendSessionReport(payload, send)));
+  return pendingReports.size;
+}
+
+export async function finishSession({ plan, report, sessionStart, error, browser, opened },
+  local = dolphinApi, send = centralApi) {
+  if (browser) {
+    try { await browser.disconnect(); } catch { /* o fechamento é feito pela API local */ }
   }
+  if (opened) {
+    try {
+      const result = await local('GET', `/browser_profiles/${plan.dolphin_profile_id}/stop`);
+      if (result?.success !== true) throw new Error('Resposta sem confirmação de fechamento');
+      report.push('Dolphin confirmou o fechamento. Confira a sincronização antes de trocar de dispositivo.');
+    } catch (e) {
+      console.error(`Plano #${plan.id}, falha ao encerrar o perfil:`, e.message);
+      error = 'Fechamento não confirmado pelo Dolphin. Confira o perfil na VPS e a sincronização antes de retomar.';
+      report.push(error, 'error');
+    }
+  } else {
+    error ||= 'Abertura do perfil não confirmada. Confira o Dolphin na VPS.';
+  }
+
+  const finished = Date.now();
+  const result = await sendSessionReport({
+    plan_id: plan.id, day: plan.day_current, phase: plan.phase,
+    page_proof: plan.page_proof,
+    duration_ms: finished - sessionStart, activities: report.serialize(),
+    error, started_at: sessionStart, finished_at: finished
+  }, send);
+  if (result) {
+    const state = error || result.failed ? 'Sessão com falha' : result.done ? 'Plano concluído' : 'Sessão registrada';
+    console.log(`== ${plan.code} · ${state} · ${Math.round((finished - sessionStart) / 60000)} min ==`);
+  }
+  return result;
+}
+
+export async function runPageStage(page, plan, report, send = centralApi) {
+  if (plan.page_check !== 1) throw Error('Atualize a Central antes de executar a etapa de Página.');
+  const profile = plan.dolphin_profile_id;
+  const session = plan.sessions_today;
+  const check = await send('POST','/api/warmup/agent/update',{plan_id:plan.id,current_step:'Verificando Página'});
+  if (!check?.updated) throw Error('Plano interrompido antes da verificação da Página.');
+  const authorize = async (action, evidence) => {
+    const result = await send('POST','/api/warmup/agent/page',{
+      action, proof:evidence, plan_id:plan.id, profile, session, phase:plan.phase, day:plan.day_current
+    });
+    if (action === 'reserve' ? !result?.reserved : !result?.verified || result.id !== evidence.id) {
+      throw Error('A Central não confirmou a etapa de Página.');
+    }
+  };
+  const proof = await createPage(page,plan,report,authorize);
+  plan.page_proof = {...proof,profile,session};
+  if (plan.phase === 'warm_page') plan.page_proof.activity = await warmPage(page,plan,report,proof,authorize);
 }
 
 async function runSession(plan) {
   const sessionStart = Date.now();
-  const report = [];
+  const report = createReport();
   let error = null;
 
   console.log(`\n== Sessão: ${plan.code} · Fase: ${plan.phase} · Dia ${plan.day_current}/${plan.day_total} ==`);
@@ -89,15 +152,19 @@ async function runSession(plan) {
     status: 'running'
   });
 
-  let browser;
+  let browser, opened = false;
   try {
-    const { port, wsEndpoint } = await startProfile(plan.dolphin_profile_id);
+    const data = await dolphinApi('GET', `/browser_profiles/${plan.dolphin_profile_id}/start?automation=1`);
+    const { port, wsEndpoint } = data?.automation || {};
+    opened = data?.success === true || (data?.success !== false && !!port);
+    if (!opened || !port) throw new Error('Abertura sem porta de automação. Confira o perfil no Dolphin.');
     const wsUrl = `ws://127.0.0.1:${port}${wsEndpoint}`;
-    console.log(`Conectando: ${wsUrl}`);
 
-    browser = await puppeteer.connect({ browserWSEndpoint: wsUrl, defaultViewport: null });
+    const protocolTimeout = plan.phase === 'warm_profile' ? 10000 : 45000;
+    browser = await puppeteer.connect({ browserWSEndpoint: wsUrl, defaultViewport: null, protocolTimeout });
     const pages = await browser.pages();
     const page = pages[0] || await browser.newPage();
+    if (plan.phase === 'warm_profile') page.setDefaultNavigationTimeout(protocolTimeout);
 
     const duration = rand(plan.session_min_ms, plan.session_max_ms);
     const deadline = Date.now() + duration;
@@ -109,23 +176,15 @@ async function runSession(plan) {
       await browse(page, plan, report);
       if (Date.now() < deadline) {
         await centralApi('POST', '/api/warmup/agent/update', { plan_id: plan.id, current_step: 'Facebook' });
-        await facebook(page, plan, report);
+        await runProfileStep(page, plan, report);
       }
+      requireProfileVisit(report);
     } else if (plan.phase === 'create_page') {
-      await centralApi('POST', '/api/warmup/agent/update', { plan_id: plan.id, current_step: 'Criando página' });
-      const pageUrl = await createPage(page, plan, report);
-      if (pageUrl) {
-        report.push(`Página criada: ${pageUrl}`);
-      }
-      if (Date.now() < deadline) {
-        await browse(page, plan, report);
-      }
+      await runPageStage(page, plan, report);
+      return;
     } else if (plan.phase === 'warm_page') {
-      await centralApi('POST', '/api/warmup/agent/update', { plan_id: plan.id, current_step: 'Aquecendo página' });
-      await warmPage(page, plan, report);
-      if (Date.now() < deadline) {
-        await browse(page, plan, report);
-      }
+      await runPageStage(page, plan, report);
+      return;
     } else if (plan.phase === 'create_bm') {
       await centralApi('POST', '/api/warmup/agent/update', { plan_id: plan.id, current_step: 'Criando BM' });
       const bmUrl = await createBM(page, plan, report);
@@ -149,75 +208,106 @@ async function runSession(plan) {
     report.push(`ERRO: ${error}`);
     console.error('Sessão falhou:', e);
   } finally {
-    if (browser) {
-      try { await browser.disconnect(); } catch { /* ok */ }
-    }
-    await stopProfile(plan.dolphin_profile_id);
+    await finishSession({ plan, report, sessionStart, error, browser, opened });
   }
-
-  const sessionEnd = Date.now();
-
-  // log session to central
-  try {
-    await centralApi('POST', '/api/warmup/agent/session', {
-      plan_id: plan.id,
-      day: plan.day_current,
-      phase: plan.phase,
-      duration_ms: sessionEnd - sessionStart,
-      activities: report,
-      error,
-      started_at: sessionStart,
-      finished_at: sessionEnd
-    });
-  } catch (e) {
-    console.error('Erro ao registrar sessão:', e.message);
-  }
-
-  if (error) {
-    await centralApi('POST', '/api/warmup/agent/update', {
-      plan_id: plan.id,
-      status: 'failed',
-      error,
-      current_step: null
-    }).catch(() => {});
-  } else {
-    await centralApi('POST', '/api/warmup/agent/update', {
-      plan_id: plan.id,
-      current_step: null
-    }).catch(() => {});
-  }
-
-  console.log(`== Sessão concluída: ${report.length} atividades, ${Math.round((sessionEnd - sessionStart) / 60000)} min ==`);
 }
 
-async function heartbeat() {
-  try {
-    await centralApi('POST', '/api/warmup/agent/heartbeat', {});
-  } catch (e) {
-    console.warn('Heartbeat falhou:', e.message);
+// O modo individual aguarda a sessão inteira. O sinal não pode depender da fila.
+export function startHeartbeat(send = centralApi) {
+  let sending = false;
+  async function beat() {
+    if (sending) return;
+    sending = true;
+    try {
+      await send('POST', '/api/warmup/agent/heartbeat', {});
+    } catch (e) {
+      console.warn('Heartbeat falhou:', e.message);
+    } finally {
+      sending = false;
+    }
   }
+  const timer = setInterval(beat, 30000);
+  timer.unref?.();
+  void beat();
+  return () => clearInterval(timer);
+}
+
+// Visitas a outros sites, sozinhas, não comprovam a etapa de perfil.
+function isProfileLoad(event) {
+  if (event.status !== 'loaded' || !event.visit?.final) return false;
+  try {
+    const url = new URL(event.visit.final);
+    return /^https?:$/.test(url.protocol) && /(^|\.)facebook\.com$/i.test(url.hostname);
+  } catch { return false; }
+}
+
+export function requireProfileVisit(report) {
+  if (!report.serialize().some(isProfileLoad)) {
+    throw new Error('A sessão de perfil não confirmou a abertura do Facebook. Confira o histórico antes de retomar.');
+  }
+}
+
+// Um timeout depois da abertura não invalida o que já foi confirmado.
+// Saia da rotina inteira para não repetir um comando de resultado incerto.
+export async function runProfileStep(page, plan, report, visit = facebook) {
+  const start = report.length;
+  let timeout;
+  try {
+    await visit(page, plan, report);
+  } catch (error) {
+    const expired = [error, error?.cause].some(cause =>
+      cause?.name === 'TimeoutError' || /\b\w+\.\w+ timed out\b/i.test(cause?.message || ''));
+    if (!expired) throw error;
+    timeout = error;
+  }
+  if (page.isClosed?.() || page.browser?.()?.connected === false) {
+    throw new Error('A aba foi fechada ou o navegador desconectou durante a sessão.');
+  }
+  if (!timeout) return;
+  const events = report.serialize().slice(start);
+  if (!events.some(isProfileLoad)) throw timeout;
+  const last = events.at(-1);
+  const step = last?.message === 'Feed do Facebook' ? 'Feed do Facebook' : 'Facebook';
+  report.push(`${step} · Tempo de resposta excedido. Restante da etapa ignorado. Aberturas confirmadas preservadas.`, 'failed_recovery');
 }
 
 async function main() {
+  if (!CENTRAL_URL || !AGENT_TOKEN) throw new Error('Defina CENTRAL_URL e AGENT_TOKEN no .env');
   console.log('Agente de aquecimento iniciando...');
   console.log(`Central: ${CENTRAL_URL}`);
   console.log(`Dolphin: localhost:${DOLPHIN_PORT}`);
+  console.log(`Slots simultâneos: ${MAX_CONCURRENT}`);
 
   await loginDolphin();
-  await heartbeat();
+  const stopHeartbeat = startHeartbeat();
 
   let running = true;
-  process.on('SIGINT', () => { running = false; console.log('\nParando...'); });
+  const activeSessions = new Map();
+  process.on('SIGINT', () => { running = false; console.log('\nParando (aguardando sessões ativas)...'); });
   process.on('SIGTERM', () => { running = false; });
 
   while (running) {
     try {
-      await heartbeat();
-      const { plan } = await centralApi('GET', '/api/warmup/agent/next');
-      if (plan) {
-        await runSession(plan);
+      await flushPendingReports();
+
+      // fill available slots
+      const freeSlots = MAX_CONCURRENT - activeSessions.size;
+      if (freeSlots > 0) {
+        const { plans } = await centralApi('GET', `/api/warmup/agent/next?limit=${freeSlots}`);
+        if (plans && plans.length > 0) {
+          for (const plan of plans) {
+            if (!running || activeSessions.has(plan.id) || pendingReports.has(plan.id)) continue;
+            console.log(`[slot ${activeSessions.size + 1}/${MAX_CONCURRENT}] Iniciando: ${plan.code}`);
+            const promise = runSession(plan)
+              .catch(e => console.error(`Sessão ${plan.code} falhou:`, e.message))
+              .finally(() => activeSessions.delete(plan.id));
+            activeSessions.set(plan.id, promise);
+          }
+        } else if (activeSessions.size === 0) {
+          console.log(`[${new Date().toLocaleTimeString()}] Nenhuma sessão pendente. Esperando ${POLL_INTERVAL / 1000}s...`);
+        }
       } else {
-        console.log(`[${new Date().toLocaleTimeString()}] Nenhuma sessão pendente. Esperando ${POLL_INTERVAL / 1000}s...`);
+        console.log(`[${new Date().toLocaleTimeString()}] Todos os ${MAX_CONCURRENT} slots ocupados. Esperando...`);
       }
     } catch (e) {
       console.error('Erro no loop:', e.message);
@@ -225,7 +315,15 @@ async function main() {
     if (running) await sleep(POLL_INTERVAL);
   }
 
+  if (activeSessions.size > 0) {
+    console.log(`Aguardando ${activeSessions.size} sessão(ões) ativa(s)...`);
+    await Promise.allSettled(activeSessions.values());
+  }
+  stopHeartbeat();
+  if (await flushPendingReports()) throw new Error('Há relatórios pendentes. Confira os planos na Central.');
   console.log('Agente parado.');
 }
 
-main().catch((e) => { console.error('Fatal:', e); process.exit(1); });
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((e) => { console.error('Fatal:', e); process.exit(1); });
+}

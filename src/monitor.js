@@ -2,6 +2,7 @@
 // Roda a cada 10 minutos pelo Cron do Worker e também quando alguém clica em "Verificar agora".
 
 import { decryptSecret } from './crypto.js';
+import { syncDolphinStatus } from './dolphin.js';
 
 export const GRAPH_VERSION = 'v23.0';
 const AD_FIELDS = 'id,name,account_status,disable_reason,currency,amount_spent,spend_cap,balance,business_name';
@@ -266,7 +267,7 @@ export async function sendTelegram(env, settings, text) {
   });
 }
 
-async function deliver(env, settings, alerts, now) {
+export async function deliver(env, settings, alerts, now) {
   if (!alerts.length) return;
   let sent = 0;
   let error = null;
@@ -410,8 +411,9 @@ export async function runSync(env, { only = null } = {}) {
 
   // Perfil com todas as contas de anúncio desativadas vai para "Bloqueada" (se a opção estiver ligada).
   if (settings.auto_block === '1') {
+    const blockedProfiles = [];
     for (const [pid, reason] of turnedBad) {
-      const p = await env.DB.prepare('SELECT id, code, name, status FROM accounts WHERE id = ?').bind(pid).first();
+      const p = await env.DB.prepare("SELECT id, code, name, status, dolphin_profile_id FROM accounts WHERE platform = 'facebook' AND id = ?").bind(pid).first();
       if (!p || !['anunciando', 'pronta', 'aquecendo'].includes(p.status)) continue;
       const { results: linked } = await env.DB.prepare('SELECT account_status FROM ad_accounts WHERE account_id = ? AND missing = 0')
         .bind(pid)
@@ -424,11 +426,13 @@ export async function runSync(env, { only = null } = {}) {
         env.DB.prepare("UPDATE accounts SET status = 'bloqueada', updated_at = ? WHERE id = ?").bind(now, pid)
       ]);
       summary.blocked++;
+      if (p.dolphin_profile_id) blockedProfiles.push(p.dolphin_profile_id);
       alerts.push({
         kind: 'auto_block',
         text: `↪️ Perfil <b>${escHtml(p.code)} · ${escHtml(p.name)}</b> movido para Bloqueada no painel (todas as contas de anúncio dele estão desativadas).`
       });
     }
+    Object.assign(summary, await syncDolphinStatus(env, 'bloqueada', blockedProfiles));
   }
 
   summary.alerts = alerts.length;

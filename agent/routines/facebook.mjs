@@ -1,21 +1,15 @@
 import { delay, rand, pick, chance, humanScroll, humanClick, safeGoto, safeClick, sleep } from '../human.mjs';
-
-const COMMENTS = [
-  'Muito bom!', 'Adorei!', 'Que legal!', 'Interessante', 'Amei!',
-  'Sensacional', 'Show!', 'Parabéns!', 'Top demais!', 'Incrível!',
-  'Que bacana', 'Adorei essa ideia', 'Excelente!', 'Maravilhoso'
-];
+import { visitLink } from '../navigation.mjs';
 
 async function scrollFeed(page, report) {
-  report.push('Feed: scroll');
-  if (!(await safeGoto(page, 'https://www.facebook.com/'))) return;
+  if (!(await safeGoto(page, 'https://www.facebook.com/', report, 'Feed do Facebook'))) return;
   await humanScroll(page, rand(4, 8));
 }
 
 async function likePosts(page, report) {
   const count = rand(3, 8);
   report.push(`Curtir ${count} posts`);
-  const buttons = await page.$$('[aria-label="Like"], [aria-label="Curtir"], [data-testid="UFI2ReactionLink"]');
+  const buttons = await page.$$('[aria-label="Like"], [aria-label="Curtir"], [aria-label="Me gusta"], [aria-label="J\'aime"], [aria-label="Mi piace"], [data-testid="UFI2ReactionLink"]');
   let liked = 0;
   for (const btn of buttons) {
     if (liked >= count) break;
@@ -30,12 +24,11 @@ async function likePosts(page, report) {
 }
 
 async function joinGroups(page, report) {
-  report.push('Explorar grupos');
-  if (!(await safeGoto(page, 'https://www.facebook.com/groups/discover/'))) return;
+  if (!(await safeGoto(page, 'https://www.facebook.com/groups/discover/', report, 'Explorar grupos'))) return;
   await humanScroll(page, rand(2, 5));
   const count = rand(1, 2);
   for (let i = 0; i < count; i++) {
-    const joined = await safeClick(page, '[aria-label="Join group"], [aria-label="Participar do grupo"]', 5000);
+    const joined = await safeClick(page, '[aria-label="Join group"], [aria-label="Participar do grupo"], [aria-label="Unirse al grupo"], [aria-label="Rejoindre le groupe"], [aria-label="Iscriviti al gruppo"]', 5000);
     if (joined) {
       report.push('Entrou em grupo');
       await delay(2000, 5000);
@@ -44,19 +37,17 @@ async function joinGroups(page, report) {
 }
 
 async function visitProfile(page, report) {
-  report.push('Visitou perfil próprio');
-  await safeGoto(page, 'https://www.facebook.com/me');
+  await safeGoto(page, 'https://www.facebook.com/me', report, 'Perfil próprio');
   await humanScroll(page, rand(2, 4));
 }
 
 async function browseMarketplace(page, report) {
-  report.push('Marketplace');
-  if (!(await safeGoto(page, 'https://www.facebook.com/marketplace/'))) return;
+  if (!(await safeGoto(page, 'https://www.facebook.com/marketplace/', report, 'Marketplace'))) return;
   await humanScroll(page, rand(3, 6));
   const items = await page.$$('a[href*="/marketplace/item/"]');
   if (items.length > 0) {
     try {
-      await items[rand(0, Math.min(items.length - 1, 5))].click();
+      await visitLink(page, items[rand(0, Math.min(items.length - 1, 5))], report, 'Item do Marketplace');
       await sleep(rand(3000, 8000));
       await humanScroll(page, rand(1, 3));
     } catch { /* ok */ }
@@ -64,8 +55,7 @@ async function browseMarketplace(page, report) {
 }
 
 async function watchReels(page, report) {
-  report.push('Assistir Reels');
-  if (!(await safeGoto(page, 'https://www.facebook.com/reel/'))) return;
+  if (!(await safeGoto(page, 'https://www.facebook.com/reel/', report, 'Reels'))) return;
   const count = rand(2, 4);
   for (let i = 0; i < count; i++) {
     await sleep(rand(5000, 15000));
@@ -74,7 +64,7 @@ async function watchReels(page, report) {
 }
 
 export default async function facebook(page, plan, report) {
-  if (!(await safeGoto(page, 'https://www.facebook.com/'))) return;
+  if (!(await safeGoto(page, 'https://www.facebook.com/', report, 'Facebook'))) return;
   await delay(2000, 5000);
 
   const day = plan.day_current;

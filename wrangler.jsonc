@@ -27,7 +27,7 @@
     // "AUD tag" da aplicação do Access (Worker > Access > Application values)
     "ACCESS_AUD": "6308dd980dd06ff3bc4fa57ae9b9622b3c40debbe8df6cb979d33ca0065cf969",
     // Opcional: lista de e-mails permitidos, separados por vírgula (segunda barreira além do Access)
-    "ADMIN_EMAILS": ""
+    "ADMIN_EMAILS": "devcristiano.rodrigues@gmail.com,danteeb@gmail.com"
   },
 
   // A chave de criptografia das senhas NÃO fica aqui. Ela é um secret:

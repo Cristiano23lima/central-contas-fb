@@ -19,10 +19,10 @@ function b64ToBytes(b64) {
   return out;
 }
 
-async function getKey(env) {
+async function getKeys(env) {
   const raw = String(env.ENCRYPTION_KEY || '').trim();
   if (!raw) throw new Error('ENCRYPTION_KEY não configurada. Rode: npx wrangler secret put ENCRYPTION_KEY');
-  if (keyCache.raw === raw && keyCache.key) return keyCache.key;
+  if (keyCache.raw === raw && keyCache.key) return keyCache;
   let bytes;
   try {
     bytes = b64ToBytes(raw);
@@ -32,11 +32,11 @@ async function getKey(env) {
   if (bytes.length !== 32) throw new Error('ENCRYPTION_KEY inválida: precisa ter 32 bytes (npm run gen:key).');
   const key = await crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['encrypt', 'decrypt']);
   keyCache = { raw, key };
-  return key;
+  return keyCache;
 }
 
 export async function encryptSecret(env, plain, field) {
-  const key = await getKey(env);
+  const {key} = await getKeys(env);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv, additionalData: new TextEncoder().encode(field) },
@@ -49,11 +49,26 @@ export async function encryptSecret(env, plain, field) {
 export async function decryptSecret(env, stored, field) {
   const [version, ivB64, ctB64] = String(stored).split(':');
   if (version !== 'v1' || !ivB64 || !ctB64) throw new Error('Formato de senha desconhecido');
-  const key = await getKey(env);
+  const {key} = await getKeys(env);
   const plain = await crypto.subtle.decrypt(
     { name: 'AES-GCM', iv: b64ToBytes(ivB64), additionalData: new TextEncoder().encode(field) },
     key,
     b64ToBytes(ctB64)
   );
   return new TextDecoder().decode(plain);
+}
+
+// Separe o índice de igualdade da chave AES. Não grave hashes de IPs que possam ser
+// enumerados por alguém com acesso somente ao banco.
+export async function proxyIndexKey(env, endpoint) {
+  const cache = await getKeys(env);
+  const encoder = new TextEncoder();
+  if (!cache.proxyKey) {
+    const secret = await crypto.subtle.importKey('raw', b64ToBytes(cache.raw), 'HKDF', false, ['deriveKey']);
+    cache.proxyKey = await crypto.subtle.deriveKey({
+      name:'HKDF', hash:'SHA-256', salt:new Uint8Array(32), info:encoder.encode('central-contas/proxy-index/v1')
+    },secret,{name:'HMAC',hash:'SHA-256',length:256},false,['sign']);
+  }
+  const signature = await crypto.subtle.sign('HMAC',cache.proxyKey,encoder.encode(endpoint));
+  return bytesToB64(new Uint8Array(signature));
 }

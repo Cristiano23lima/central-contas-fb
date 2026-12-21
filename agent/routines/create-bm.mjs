@@ -4,8 +4,7 @@ export default async function createBM(page, plan, report) {
   const name = plan.bm_name || plan.account_name || 'Business Manager';
   report.push(`Criando BM: ${name}`);
 
-  if (!(await safeGoto(page, 'https://business.facebook.com/overview', 8000))) {
-    report.push('Falha ao abrir business.facebook.com');
+  if (!(await safeGoto(page, 'https://business.facebook.com/overview', report, 'Visão geral do BM', 8000))) {
     return null;
   }
 

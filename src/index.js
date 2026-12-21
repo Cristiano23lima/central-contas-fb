@@ -1,5 +1,6 @@
 import { getUserEmail, ConfigError } from './auth.js';
 import { encryptSecret, decryptSecret } from './crypto.js';
+import { checkProxy, indexLegacyProxies, ProxyError, requireAvailableProxy } from './proxy.js';
 import { STATUSES, supplierFromUrl } from './shared.js';
 import {
   runSync,
@@ -13,10 +14,12 @@ import {
   sendTelegram,
   describeAd
 } from './monitor.js';
-import { handleWarmup } from './warmup.js';
+import { initialTikTok, operations, monitorOperations, OpsError } from './operations.js';
+import { handleWarmup, WarmupError } from './warmup.js';
 import {
   createDolphinProfile,
   updateDolphinProfile,
+  syncDolphinStatus,
   saveDolphinToken,
   removeDolphinToken,
   testDolphinConnection,
@@ -32,27 +35,37 @@ class HttpError extends Error {
 }
 
 // Campo da API -> coluna com a senha criptografada
-const SECRET_COLUMNS = { fb_pass: 'fb_pass_enc', mail_pass: 'mail_pass_enc' };
+const SECRET_COLUMNS = { fb_pass: 'fb_pass_enc', mail_pass: 'mail_pass_enc', tt_ads_pass: 'tt_ads_pass_enc' };
+const TIKTOK_ADS_FIELDS = ['tt_ads_login','tt_ads_pass','clear_tt_ads_pass'];
+
+// O cadastro comum não pode alterar dados da Meta nem as conferências do TikTok.
+const TIKTOK_PROFILE_FIELDS = new Set([
+  ...TIKTOK_ADS_FIELDS,
+  'platform','name','code','registration_country','language','phone','twofa','owner','notes','browser_profile',
+  'mail_provider','mail_address','mail_pass','clear_mail_pass','supplier_url','price_cents','proxy','clear_proxy'
+]);
 
 // Campos de texto aceitos, com o tamanho máximo de cada um
 const TEXT_FIELDS = {
   code: 40,
   name: 200,
   fb_email: 200,
+  tt_ads_login: 254,
   mail_provider: 40,
   mail_address: 200,
   phone: 40,
   supplier_url: 500,
   bm: 120,
-  proxy: 200,
   browser_profile: 200,
+  registration_country: 60,
   owner: 120,
   page: 200,
   spend_limit: 60,
   notes: 5000,
   page_name: 200,
   page_category: 120,
-  bm_name: 200
+  bm_name: 200,
+  language: 5
 };
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -70,11 +83,12 @@ const SECURITY_HEADERS = {
 };
 
 const ACCOUNT_COLUMNS = `
-  a.id, a.code, a.name, a.status, a.fb_email, a.mail_provider, a.mail_address, a.phone, a.twofa,
-  a.supplier_url, a.supplier, a.price_cents, a.bm, a.proxy, a.browser_profile, a.owner, a.page,
+  a.id, a.code, a.name, a.status, a.platform, a.registration_country, a.tt_data, a.tt_version, a.fb_email, a.mail_provider, a.mail_address, a.phone, a.twofa,
+  a.supplier_url, a.supplier, a.price_cents, a.bm, CASE WHEN a.proxy_enc IS NOT NULL OR NULLIF(a.proxy,'') IS NOT NULL THEN 'Configurado' END AS proxy, a.browser_profile, a.owner, a.page,
   a.ad_accounts, a.spend_limit, a.notes, a.warm_start, a.last_check, a.created_at, a.updated_at,
-  a.dolphin_profile_id, a.page_name, a.page_category, a.bm_name,
+  a.dolphin_profile_id, a.page_name, a.page_category, a.bm_name, a.language,
   (a.fb_pass_enc IS NOT NULL) AS has_fb_pass,
+  a.tt_ads_login, (a.tt_ads_pass_enc IS NOT NULL) AS has_tt_ads_pass,
   (a.mail_pass_enc IS NOT NULL) AS has_mail_pass,
   (SELECT MAX(h.at) FROM status_history h WHERE h.account_id = a.id AND h.to_status = 'bloqueada') AS blocked_at,
   (SELECT COUNT(*) FROM ad_accounts x WHERE x.account_id = a.id AND x.missing = 0) AS ad_linked,
@@ -154,6 +168,7 @@ function cleanFields(body, partial) {
     if (t.length > max) throw new HttpError(400, `O campo "${k}" passou de ${max} caracteres`);
     out[k] = t || null;
   }
+  if ('language' in out && !out.language) out.language = 'pt';
   if ('twofa' in body) out.twofa = body.twofa ? 1 : 0;
   if ('ad_accounts' in body) {
     const n = Number(body.ad_accounts || 0);
@@ -175,9 +190,32 @@ function cleanFields(body, partial) {
   return out;
 }
 
-async function applySecrets(env, body, cols) {
+export async function migrateProxySecrets(env) {
+  if (!env.ENCRYPTION_KEY) return;
+  const { results } = await env.DB.prepare("SELECT id,proxy FROM accounts WHERE proxy_enc IS NULL AND NULLIF(proxy,'') IS NOT NULL LIMIT 20").all();
+  const statements = [];
+  for (const row of results) {
+    const encrypted = await encryptSecret(env,row.proxy,'proxy');
+    if (await decryptSecret(env,encrypted,'proxy') !== row.proxy) throw new Error('Falha na verificação da cifra');
+    statements.push(env.DB.prepare('UPDATE accounts SET proxy_enc=?,proxy=NULL WHERE id=? AND proxy_enc IS NULL AND proxy=?')
+      .bind(encrypted,row.id,row.proxy));
+  }
+  if (statements.length) await env.DB.batch(statements);
+  await indexLegacyProxies(env);
+}
+
+async function applySecrets(env, body, cols, accountId = 0) {
+  if (body.clear_proxy === true) {
+    if (body.proxy) throw new ProxyError(400,'Escolha entre substituir e remover o proxy.');
+    cols.proxy = cols.proxy_enc = cols.proxy_key = null;
+  } else if (body.proxy != null && body.proxy !== '') {
+    cols.proxy_key = await checkProxy(env,body.proxy,accountId);
+    cols.proxy_enc = await encryptSecret(env,body.proxy.trim(),'proxy');
+    cols.proxy = null;
+  }
   for (const [field, col] of Object.entries(SECRET_COLUMNS)) {
     if (body['clear_' + field] === true) {
+      if (body[field]) throw new HttpError(400, 'Escolha entre substituir e remover a senha.');
       cols[col] = null;
       continue;
     }
@@ -185,6 +223,12 @@ async function applySecrets(env, body, cols) {
     if (v === undefined || v === null || v === '') continue;
     if (typeof v !== 'string' || v.length > 500) throw new HttpError(400, 'Senha inválida');
     cols[col] = await encryptSecret(env, v, field);
+  }
+}
+
+function checkAdsPlatform(body, isTikTok) {
+  if (!isTikTok && TIKTOK_ADS_FIELDS.some(k => Object.hasOwn(body, k))) {
+    throw new HttpError(400, 'O acesso ao TikTok Ads só pode ser salvo em contas TikTok.');
   }
 }
 
@@ -199,7 +243,7 @@ async function listAccounts(env) {
   return json({ accounts: results });
 }
 
-async function getAccount(env, id) {
+async function getAccount(env, id, dolphinError) {
   const account = await env.DB.prepare(`SELECT ${ACCOUNT_COLUMNS} FROM accounts a WHERE a.id = ?`).bind(id).first();
   if (!account) throw new HttpError(404, 'Conta não encontrada');
   const [history, access, ads] = await env.DB.batch([
@@ -214,12 +258,25 @@ async function getAccount(env, id) {
        FROM ad_accounts WHERE account_id = ? ORDER BY missing, name`
     ).bind(id)
   ]);
-  return json({ account, history: history.results, access: access.results, ad_accounts: ads.results.map(describeAd) });
+  return json({ account, history: history.results, access: access.results, ad_accounts: ads.results.map(describeAd),
+    ...(dolphinError ? { dolphin_error:dolphinError } : {}) });
 }
 
 async function createAccount(request, env, user) {
   const body = await readJson(request);
-  const fields = cleanFields(body, false);
+  const platform = body.platform ?? 'facebook';
+  if (!['facebook','tiktok'].includes(platform)) throw new HttpError(400,'Plataforma inválida.');
+  const tt = platform === 'tiktok';
+  checkAdsPlatform(body, tt);
+  if (tt && body.status && body.status !== 'config') throw new HttpError(409,'Inicie o TikTok em configuração.');
+  const input = tt ? Object.fromEntries(Object.entries(body).filter(([key])=>TIKTOK_PROFILE_FIELDS.has(key))) : body;
+  if (tt) input.registration_country ??= body.region ?? null;
+  const fields = cleanFields(input, false);
+  if (tt) {
+    fields.tt_data = initialTikTok(body);
+    fields.tt_version = crypto.randomUUID();
+  }
+  fields.platform = platform;
   const status = STATUSES.includes(body.status) ? body.status : 'config';
   if (!fields.mail_address && fields.fb_email) fields.mail_address = fields.fb_email;
 
@@ -232,7 +289,7 @@ async function createAccount(request, env, user) {
     last_check: now,
     warm_start: status === 'aquecendo' ? now : null
   };
-  await applySecrets(env, body, cols);
+  await applySecrets(env, input, cols);
 
   const keys = Object.keys(cols);
   let row;
@@ -243,16 +300,17 @@ async function createAccount(request, env, user) {
       .bind(...keys.map((k) => cols[k]))
       .first();
   } catch (e) {
-    if (isUniqueError(e)) throw new HttpError(409, 'Já existe uma conta com esse código');
+    if (cols.proxy_key && isUniqueError(e)) await requireAvailableProxy(env,cols.proxy_key);
+    if (isUniqueError(e)) throw new HttpError(409, 'Já existe uma conta com esse código ou usuário');
     throw e;
   }
 
   if (!cols.code) {
     try {
-      await env.DB.prepare("UPDATE accounts SET code = printf('FB-%03d', id) WHERE id = ?").bind(row.id).run();
+      await env.DB.prepare("UPDATE accounts SET code = printf('%s-%03d', ?, id) WHERE id = ?").bind(tt?'TT':'FB',row.id).run();
     } catch (e) {
       if (!isUniqueError(e)) throw e;
-      await env.DB.prepare("UPDATE accounts SET code = 'FB-' || id || '-' || ? WHERE id = ?").bind(now % 1000, row.id).run();
+      await env.DB.prepare("UPDATE accounts SET code = ? || '-' || id || '-' || ? WHERE id = ?").bind(tt?'TT':'FB',now % 1000, row.id).run();
     }
   }
   await env.DB.prepare(
@@ -261,29 +319,40 @@ async function createAccount(request, env, user) {
     .bind(row.id, status, 'Cadastro inicial', user, now)
     .run();
 
+  // Uma referência livre não é autorização para renomear um perfil ou criar uma cópia.
+  if (tt && fields.browser_profile) return getAccount(env,row.id);
+
   // Cria perfil no Dolphin (best-effort: falha não impede o cadastro)
   let dolphinError = null;
   try {
     const freshAccount = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(row.id).first();
-    const profileId = await createDolphinProfile(env, freshAccount);
-    if (profileId) {
-      await env.DB.prepare('UPDATE accounts SET dolphin_profile_id = ? WHERE id = ?').bind(String(profileId), row.id).run();
+    const profile = await createDolphinProfile(env, freshAccount);
+    if (profile) {
+      await env.DB.prepare('UPDATE accounts SET dolphin_profile_id = ? WHERE id = ?').bind(String(profile.dolphin_profile_id), row.id).run();
+      dolphinError = profile.dolphin_error;
     }
   } catch (e) {
     dolphinError = e.message || 'Erro ao criar perfil no Dolphin';
     console.error('dolphin:create', e);
   }
 
-  const result = await getAccount(env, row.id);
-  if (dolphinError) result.dolphin_error = dolphinError;
-  return result;
+  return getAccount(env,row.id,dolphinError);
 }
 
 async function updateAccount(request, env, id) {
   const body = await readJson(request);
+  const current = await env.DB.prepare('SELECT platform, name, code, owner, bm, supplier, dolphin_profile_id FROM accounts WHERE id=?').bind(id).first();
+  if (!current) throw new HttpError(404,'Conta não encontrada.');
+  if (body.platform && body.platform !== current.platform) throw new HttpError(409,'Plataforma fixa.');
+  const tt = current.platform === 'tiktok';
+  checkAdsPlatform(body, tt);
+  if (tt && Object.keys(body).some(k=>!TIKTOK_PROFILE_FIELDS.has(k))) throw new HttpError(400,'Altere os dados de operação no painel TikTok.');
   const cols = cleanFields(body, true);
-  await applySecrets(env, body, cols);
+  if (tt && current.dolphin_profile_id && cols.browser_profile)
+    throw new HttpError(409,'O perfil já está vinculado ao Dolphin.');
+  await applySecrets(env, body, cols, id);
   const keys = Object.keys(cols);
+  if (!keys.length && body.proxy === '') return getAccount(env,id);
   if (!keys.length) throw new HttpError(400, 'Nada para alterar');
   cols.updated_at = Date.now();
   keys.push('updated_at');
@@ -293,24 +362,27 @@ async function updateAccount(request, env, id) {
       .bind(...keys.map((k) => cols[k]), id)
       .run();
   } catch (e) {
+    if (cols.proxy_key && isUniqueError(e)) await requireAvailableProxy(env,cols.proxy_key,id);
     if (isUniqueError(e)) throw new HttpError(409, 'Já existe uma conta com esse código');
     throw e;
   }
   if (!res.meta.changes) throw new HttpError(404, 'Conta não encontrada');
 
+  const metadata = tt ? ['name','code'] : ['name','code','owner','bm','supplier'];
+  const updateDetails = metadata.some(k=>k in cols && cols[k]!==current[k]);
+  const updateProxy = 'proxy_enc' in cols;
+  if (!current.dolphin_profile_id || (!updateDetails && !updateProxy)) return getAccount(env,id);
   // Sincroniza tags/proxy no Dolphin
   let dolphinError;
   try {
     const freshAccount = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(id).first();
-    if (freshAccount) await updateDolphinProfile(env, freshAccount);
+    if (freshAccount) await updateDolphinProfile(env, freshAccount, {updateProxy,updateDetails});
   } catch (e) {
     dolphinError = e.message || 'Erro ao atualizar perfil no Dolphin';
     console.error('dolphin:update', e);
   }
 
-  const result = await getAccount(env, id);
-  if (dolphinError) result.dolphin_error = dolphinError;
-  return result;
+  return getAccount(env,id,dolphinError);
 }
 
 function validStatusBody(body) {
@@ -323,10 +395,15 @@ function validStatusBody(body) {
 // Muda o status de várias contas de uma vez, registrando o histórico de cada uma.
 async function setStatus(env, ids, to, reason, user) {
   const now = Date.now();
+  for (const part of chunk(ids, D1_PARAM_CHUNK)) {
+    const tt = await env.DB.prepare(`SELECT id FROM accounts WHERE platform='tiktok' AND id IN (${part.map(()=>'?')}) LIMIT 1`).bind(...part).first();
+    if (tt) throw new HttpError(409,'Use a verificação no detalhe do TikTok. Nenhum status alterado.');
+  }
   let changed = 0;
+  const profileIds = [];
   for (const part of chunk(ids, D1_PARAM_CHUNK)) {
     const marks = part.map(() => '?').join(', ');
-    const [hist] = await env.DB.batch([
+    const [hist, updated] = await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO status_history (account_id, from_status, to_status, reason, actor, at)
          SELECT id, status, ?, ?, ?, ? FROM accounts WHERE id IN (${marks}) AND status <> ?`
@@ -334,29 +411,22 @@ async function setStatus(env, ids, to, reason, user) {
       env.DB.prepare(
         `UPDATE accounts SET status = ?, updated_at = ?, last_check = ?,
            warm_start = CASE WHEN ? = 'aquecendo' THEN ? ELSE warm_start END
-         WHERE id IN (${marks}) AND status <> ?`
+         WHERE id IN (${marks}) AND status <> ? RETURNING dolphin_profile_id`
       ).bind(to, now, now, to, now, ...part, to)
     ]);
     changed += hist.meta.changes || 0;
+    for (const row of updated.results) {
+      if (row.dolphin_profile_id) profileIds.push(row.dolphin_profile_id);
+    }
   }
-  return changed;
+  return { changed, ...await syncDolphinStatus(env, to, profileIds) };
 }
 
 async function changeStatus(request, env, user, id) {
   const { to, reason } = validStatusBody(await readJson(request));
   const exists = await env.DB.prepare('SELECT id FROM accounts WHERE id = ?').bind(id).first();
   if (!exists) throw new HttpError(404, 'Conta não encontrada');
-  const changed = await setStatus(env, [id], to, reason, user);
-
-  // Atualiza tags no Dolphin (o status mudou)
-  try {
-    const freshAccount = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(id).first();
-    if (freshAccount) await updateDolphinProfile(env, freshAccount);
-  } catch (e) {
-    console.error('dolphin:status', e);
-  }
-
-  return json({ changed });
+  return json(await setStatus(env, [id], to, reason, user));
 }
 
 async function bulkStatus(request, env, user) {
@@ -365,8 +435,7 @@ async function bulkStatus(request, env, user) {
   if (!Array.isArray(body.ids) || !body.ids.length) throw new HttpError(400, 'Selecione ao menos uma conta');
   const ids = [...new Set(body.ids.map(parseId))];
   if (ids.length > MAX_BULK) throw new HttpError(400, `No máximo ${MAX_BULK} contas por vez`);
-  const changed = await setStatus(env, ids, to, reason || 'Alteração em massa', user);
-  return json({ changed });
+  return json(await setStatus(env, ids, to, reason || 'Alteração em massa', user));
 }
 
 async function markChecked(env, id) {
@@ -378,8 +447,8 @@ async function markChecked(env, id) {
 
 async function readSecret(request, env, user, id) {
   const body = await readJson(request);
+  if (typeof body.field !== 'string' || !Object.hasOwn(SECRET_COLUMNS, body.field)) throw new HttpError(400, 'Campo inválido');
   const col = SECRET_COLUMNS[body.field];
-  if (!col) throw new HttpError(400, 'Campo inválido');
   if (body.action !== 'copy' && body.action !== 'reveal') throw new HttpError(400, 'Ação inválida');
 
   const row = await env.DB.prepare(`SELECT ${col} AS enc FROM accounts WHERE id = ?`).bind(id).first();
@@ -484,10 +553,13 @@ async function createDolphinForExisting(env, user, id) {
   const account = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(id).first();
   if (!account) throw new HttpError(404, 'Conta não encontrada');
   if (account.dolphin_profile_id) throw new HttpError(409, 'Esta conta já tem perfil no Dolphin.');
-  const profileId = await createDolphinProfile(env, account);
-  if (!profileId) throw new HttpError(400, 'Dolphin não está configurado ou está desativado.');
-  await env.DB.prepare('UPDATE accounts SET dolphin_profile_id = ? WHERE id = ?').bind(String(profileId), id).run();
-  return json({ dolphin_profile_id: profileId });
+  if (account.platform === 'tiktok' && account.browser_profile)
+    throw new HttpError(409,'Já existe uma referência manual. Remova-a antes de criar um novo perfil.');
+  const profile = await createDolphinProfile(env, account, {manual:account.platform === 'tiktok'});
+  if (!profile) throw new HttpError(400, account.platform === 'tiktok'
+    ? 'Conecte o Dolphin em Integrações antes de criar um perfil.' : 'Dolphin não está configurado ou está desativado.');
+  await env.DB.prepare('UPDATE accounts SET dolphin_profile_id = ? WHERE id = ?').bind(String(profile.dolphin_profile_id), id).run();
+  return json(profile);
 }
 
 async function integrationsState(env) {
@@ -693,7 +765,7 @@ async function linkAdAccount(request, env, adId) {
   let accountId = null;
   if (raw !== null && raw !== undefined && raw !== '') {
     accountId = parseId(raw);
-    const exists = await env.DB.prepare('SELECT id FROM accounts WHERE id = ?').bind(accountId).first();
+    const exists = await env.DB.prepare("SELECT id FROM accounts WHERE platform='facebook' AND id = ?").bind(accountId).first();
     if (!exists) throw new HttpError(404, 'Perfil não encontrado');
   }
   const res = await env.DB.prepare('UPDATE ad_accounts SET account_id = ? WHERE id = ?').bind(accountId, adId).run();
@@ -711,11 +783,24 @@ async function handleApi(request, env, user, url) {
     if (!ct.startsWith('application/json')) throw new HttpError(415, 'Envie os dados em JSON');
   }
 
+  if ((path === '/api/ops' || path.startsWith('/api/ops/')) && ['GET','POST'].includes(method)) {
+    try { return json(await operations(env,path,method === 'POST' ? await readJson(request) : null,user,url)); }
+    catch (e) {
+      if (isUniqueError(e)) throw new HttpError(409,path === '/api/ops/tiktok'
+        ? 'Esse usuário TikTok já está cadastrado em outro perfil.' : 'Oferta ou incidente já cadastrado.');
+      throw e;
+    }
+  }
   if (path.startsWith('/api/warmup/')) return handleWarmup(request, env, user, url);
 
   if (path === '/api/me' && method === 'GET') return json({ email: user });
   if (path === '/api/accounts' && method === 'GET') return listAccounts(env);
   if (path === '/api/accounts' && method === 'POST') return createAccount(request, env, user);
+  if (path === '/api/accounts/check-proxy' && method === 'POST') {
+    const {proxy,account_id} = await readJson(request);
+    await checkProxy(env,proxy,account_id == null ? 0 : parseId(account_id));
+    return json({ available:true });
+  }
   if (path === '/api/accounts/bulk-status' && method === 'POST') return bulkStatus(request, env, user);
   if (path === '/api/audit' && method === 'GET') return auditLog(env, url);
 
@@ -737,6 +822,18 @@ async function handleApi(request, env, user, url) {
     if (mm) return mm[2] === 'token' ? replaceMetaToken(request, env, user, parseId(mm[1])) : removeMeta(env, user, parseId(mm[1]));
     const dm = path.match(/^\/api\/accounts\/(\d+)\/dolphin$/);
     if (dm) return createDolphinForExisting(env, user, parseId(dm[1]));
+    const sync = path.match(/^\/api\/accounts\/(\d+)\/dolphin\/(sync|status)$/);
+    if (sync) {
+      const account = await env.DB.prepare('SELECT platform,code,name,tt_data,status,dolphin_profile_id FROM accounts WHERE id=?').bind(parseId(sync[1])).first();
+      if (!account?.dolphin_profile_id) throw new HttpError(409,'Este perfil não está vinculado ao Dolphin.');
+      if (sync[2] === 'status') {
+        const result = await syncDolphinStatus(env, account.status, [account.dolphin_profile_id]);
+        if (result.dolphin_error) throw new HttpError(502, result.dolphin_error);
+      } else {
+        await updateDolphinProfile(env,account,{identificationOnly:true});
+      }
+      return json({saved:true});
+    }
     const am = path.match(/^\/api\/ad-accounts\/(act_\d{1,30})\/link$/);
     if (am) return linkAdAccount(request, env, am[1]);
   }
@@ -766,7 +863,7 @@ export default {
       try {
         return await handleWarmup(request, env, null, url);
       } catch (e) {
-        if (e instanceof HttpError) return json({ error: e.message }, e.status);
+        if (e instanceof HttpError || e instanceof WarmupError) return json({ error: e.message }, e.status);
         console.error('warmup-agent', e);
         return json({ error: 'Erro interno' }, 500);
       }
@@ -790,7 +887,9 @@ export default {
       try {
         return await handleApi(request, env, user, url);
       } catch (e) {
-        if (e instanceof HttpError) return json({ error: e.message }, e.status);
+        if (e instanceof ProxyError) return json({error:e.message,field:'proxy'},e.status);
+        if (e instanceof HttpError || e instanceof WarmupError) return json({ error: e.message }, e.status);
+        if (e instanceof OpsError) return json({error:e.message},e.status);
         if (e instanceof DolphinError) return json({ error: e.message }, e.status || 502);
         console.error('api', e);
         const msg = String(e && e.message).startsWith('ENCRYPTION_KEY') ? e.message : 'Erro interno';
@@ -809,6 +908,16 @@ export default {
           await runSync(env);
         } catch (e) {
           console.error('monitor', e);
+        }
+        try {
+          await monitorOperations(env, Date.now(), { includeCampaigns: false });
+        } catch (e) {
+          console.error('operations', e.name);
+        }
+        try {
+          await migrateProxySecrets(env);
+        } catch (e) {
+          console.error('proxy-migration', e.name);
         }
         try {
           await maybeDailySummary(env, event.scheduledTime);
