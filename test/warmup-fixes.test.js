@@ -872,3 +872,27 @@ test('editor em página inteira: “Salvar como rascunho” desativado prova o e
   buttons.splice(1,1);
   assert.equal(pageControl('?editor',pageIdFb,pageName),'janela sem título e sem Salvar como rascunho');
 });
+
+// No editor em página inteira (Dolphin, 21/12/2026), o nome da Página só
+// aparece na saudação do próprio editor, no rótulo e no aria-placeholder.
+test('editor em página inteira: a saudação “No que você está pensando, <Página>?” prova o autor. Outro nome bloqueia',t=>{
+  const greet=who=>'No que você está pensando, '+who+'?';
+  const editor={...node(''),getAttribute:k=>k==='aria-label'||k==='aria-placeholder'?editor.greeting:null,greeting:greet(pageName)};
+  const buttons=[node('Pessoas'),{...node('Salvar como rascunho'),closest:s=>s.includes('aria-disabled')?{}:null},node('Postar')];
+  const main={getAttribute:()=>null,querySelectorAll:s=>s.startsWith('h1')?[]:s==='a[href]'?[]:s==='*'?[editor,node('Pessoas')]:
+    s.startsWith('button')?buttons:s.startsWith('[role="textbox"]')?[editor]:[]};
+  const banner={querySelectorAll:s=>s==='a[href]'?[node('Seu perfil',{href:pageUrl})]:[]};
+  globalThis.location=new URL('https://www.facebook.com/post/create');
+  globalThis.document={querySelector:s=>s.startsWith('main')?main:banner,querySelectorAll:()=>[],getElementById:()=>null};
+  t.after(()=>{delete globalThis.location;delete globalThis.document;});
+  assert.equal(pageControl('editor',pageIdFb,pageName),editor);
+  editor.greeting=greet('Félix Tremblay');
+  assert.equal(pageControl('?editor',pageIdFb,pageName),'nome da Página ausente na janela');
+  editor.greeting='Escreva algo para Élodie Tremblay?';
+  assert.equal(pageControl('?editor',pageIdFb,pageName),'nome da Página ausente na janela');
+  editor.greeting="What's on your mind, "+pageName+'?';
+  assert.equal(pageControl('editor',pageIdFb,pageName),editor);
+  // A saudação nunca dispensa o perfil ativo confirmado na barra superior.
+  banner.querySelectorAll=s=>s==='a[href]'?[node('Seu perfil',{href:pageLink('987654321')})]:[];
+  assert.equal(pageControl('?editor',pageIdFb,pageName),'perfil ativo é outro');
+});

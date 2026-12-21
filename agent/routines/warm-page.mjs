@@ -172,10 +172,18 @@ export function pageControl(action, id, name, text, selfId) {
   // foi confirmado pela barra superior acima.
   const authors = select(dialog,'a[href]').filter(a=>norm(a.innerText) === norm(name));
   if (authors.some(a=>!target(a.href))) return no('autor com outro ID');
-  if (!authors.length && !select(dialog,'*').some(el => label(el) === norm(name) &&
-    ![...(el.children || [])].some(child => label(child) === norm(name)))) return no('nome da Página ausente na janela');
   const editor = one(select(dialog,'[role="textbox"][contenteditable="true"]'));
   if (!editor) return no('editor ausente ou repetido');
+  // No editor em página inteira, o nome só aparece no próprio editor, na
+  // saudação “No que você está pensando, <Página>?” (rótulo e aria-placeholder),
+  // que o Facebook monta com o perfil ativo (visto no Dolphin, 21/12/2026).
+  const greeting = ['aria-label','aria-placeholder'].some(key => {
+    const parts = /^(.+), (.+?) ?\?$/.exec(norm(editor.getAttribute?.(key)));
+    return !!parts && parts[2] === norm(name) &&
+      /^(no que você está pensando|what['’]s on your mind|¿qué estás pensando|que voulez-vous dire|exprimez-vous|a cosa stai pensando)$/.test(parts[1]);
+  });
+  if (!authors.length && !greeting && !select(dialog,'*').some(el => label(el) === norm(name) &&
+    ![...(el.children || [])].some(child => label(child) === norm(name)))) return no('nome da Página ausente na janela');
   // Um rascunho anterior é substituído pelo texto do aquecimento.
   if (action === 'editor') return explain ? 'ok' : editor;
   if (action === 'publish') {
