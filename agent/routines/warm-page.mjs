@@ -4,11 +4,20 @@ import { adminPage, ensureRendering, enter, pageId, pageLink, pageRenderWait, pr
 // Executada no documento. Exclua o feed, a busca global e comentários.
 // Revalide a identidade da Página no editor antes de publicar.
 export function pageControl(action, id, name, text, selfId) {
+  // “?ação” explica a recusa em vez de agir, para o diagnóstico. Nunca clica.
+  const explain = typeof action === 'string' && action.startsWith('?');
+  if (explain) action = action.slice(1);
+  const no = why => explain ? why : false;
   const norm = s => (s || '').normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase();
-  const visible = el => el.getClientRects().length && el.checkVisibility({visibilityProperty:true,opacityProperty:true}) &&
-    !el.disabled && !el.closest('[aria-disabled="true"],[aria-hidden="true"],article,[role="article"],[role="feed"]');
+  // Desenhado na tela. Com uma janela aberta, o Facebook marca o resto da
+  // tela com aria-hidden: a barra superior e o título da Página continuam
+  // valendo como prova, mas só controles fora do aria-hidden recebem cliques.
+  const shown = el => el.getClientRects().length && el.checkVisibility({visibilityProperty:true,opacityProperty:true}) &&
+    !el.disabled && !el.closest('[aria-disabled="true"],article,[role="article"],[role="feed"]');
+  const visible = el => shown(el) && !el.closest('[aria-hidden="true"]');
   const one = list => list.length === 1 ? list[0] : false;
   const select = (root,selector) => [...root.querySelectorAll(selector)].filter(visible);
+  const proof = (root,selector) => [...root.querySelectorAll(selector)].filter(shown);
   const label = el => norm(el.getAttribute('aria-label') || el.innerText);
   const button = (root,rx) => one(select(root,'button,[role="button"]').filter(el => rx.test(label(el))));
   function facebook(href) {
@@ -29,59 +38,67 @@ export function pageControl(action, id, name, text, selfId) {
   // obrigada a confirmar a Página como perfil ativo.
   const route = facebook(location.href);
   const composing = !!route && /^\/post\/create\/?$/.test(route.pathname) && ['editor','publish','original','dismiss'].includes(action);
-  if (!/^[1-9]\d{4,19}$/.test(id) || !norm(name) || (!composing && !target(location.href))) return false;
+  if (!/^[1-9]\d{4,19}$/.test(id) || !norm(name)) return no('dados da Página inválidos');
+  if (!composing && !target(location.href)) return no('endereço ' + (route ? route.pathname : 'fora do Facebook'));
   const main = document.querySelector('main,[role="main"]');
   const banner = document.querySelector('[role="banner"]') || document.querySelector('header');
-  if (!banner || (!composing && !main)) return false;
+  if (!banner) return no('barra superior ausente');
+  if (!composing && !main) return no('área principal ausente');
   const named = el => label(el) === norm(name);
   if (!composing) {
-    const titles = select(main,'h1,[role="heading"][aria-level="1"]');
+    const titles = proof(main,'h1,[role="heading"][aria-level="1"]');
     if (!titles.some(named)) {
-      if (titles.length || !select(main,'button,[role="button"]').some(named)) return false;
-      if (!select(document,'nav,[role="navigation"]').some(nav=>{
-        const headings = select(nav,'h1,h2,h3,[role="heading"]');
+      if (titles.length || !proof(main,'button,[role="button"]').some(named)) return no('título da Página ausente');
+      if (!proof(document,'nav,[role="navigation"]').some(nav=>{
+        const headings = proof(nav,'h1,h2,h3,[role="heading"]');
         return headings.some(named) && headings.some(el=>/^(gerenciar página|manage page)$/.test(label(el)));
-      })) return false;
+      })) return no('título da Página ausente');
     }
   }
   // A barra global identifica a conta ativa. A navegação lateral também tem
   // uma Central de Anúncios, mas ela pertence à Página que estamos visitando.
-  const links = select(banner,'a[href]');
+  const links = proof(banner,'a[href]');
   const actors = links.filter(a => /^(seu perfil|your profile|tu perfil|votre profil|il tuo profilo)$/.test(label(a)));
   const centers = links.map(a=>facebook(a.href)).filter(u=>u && /^\/\d+\/ad_center\/?$/.test(u.pathname));
   const correctCenter = centers.length === 1 && centers[0].pathname.split('/')[1] === id && !centers[0].searchParams.has('id');
   const direct = actors.length === 1 && target(actors[0].href);
-  if ((actors.length && !direct) || (centers.length && !correctCenter)) return action === 'identify' ? 'conflict' : false;
+  if ((actors.length && !direct) || (centers.length && !correctCenter)) return action === 'identify' ? 'conflict' : no('perfil ativo é outro');
   if (!direct) {
-    const account = button(banner,/^(conta, seu perfil|account, your profile|cuenta, tu perfil|compte, votre profil|account, il tuo profilo)$/);
-    if (!account || !correctCenter) return false;
+    const account = one(proof(banner,'button,[role="button"]').filter(el =>
+      /^(conta, seu perfil|account, your profile|cuenta, tu perfil|compte, votre profil|account, il tuo profilo)$/.test(label(el))));
+    if (!account || !correctCenter) return no('perfil ativo não confirmado');
     // O botão e o ID da barra só autorizam consultar /me/. A consulta deve
     // resolver o mesmo ID antes de liberar qualquer controle da Página.
     if (action === 'identify') return 'self';
-    if (selfId !== id) return false;
+    if (selfId !== id) return no('perfil ativo não confirmado por /me/');
   }
   if (action === 'identify') return 'direct';
   if (action === 'actor') return true;
   const dialogs = select(document,'[role="dialog"],[role="alertdialog"]');
   const searchPage = /^(pesquisar nesta página|search this page|buscar en esta página|rechercher sur cette page|cerca in questa pagina)$/;
   if (action === 'post' || action === 'search') {
-    if (dialogs.length) return false;
+    if (dialogs.length) return no('janela aberta');
+    let found;
     if (action === 'search') {
       // Sem botão próprio, a pesquisa fica no menu “Ver mais opções de
       // configurações de perfil”, ao lado das abas da Página.
-      return button(main,searchPage) || (!select(main,'button,[role="button"]').some(el=>searchPage.test(label(el))) &&
+      found = button(main,searchPage) || (!select(main,'button,[role="button"]').some(el=>searchPage.test(label(el))) &&
         button(main,/^(ver mais opções de configurações d[eo] perfil|see more profile settings|ver más opciones de configuración del perfil|voir plus d’options|visualizza altre opzioni)/));
+    } else {
+      // A Página pode abrir o editor por um botão “Criar publicação” ou pela
+      // caixa “No que você está pensando?”, às vezes seguida do nome.
+      const mind = '(, [^?]{1,80})? ?\\?';
+      found = button(main, RegExp('^(criar (uma )?publicação|create (a )?post|crear (una )?publicación|créer une publication|crea (un )?post|' +
+        `no que você está pensando${mind}|what['’]s on your mind${mind}|¿qué estás pensando${mind}|` +
+        `que voulez-vous dire${mind}|exprimez-vous${mind}|a cosa stai pensando${mind})$`));
     }
-    // A Página pode abrir o editor por um botão “Criar publicação” ou pela
-    // caixa “No que você está pensando?”, às vezes seguida do nome.
-    const mind = '(, [^?]{1,80})? ?\\?';
-    return button(main, RegExp('^(criar (uma )?publicação|create (a )?post|crear (una )?publicación|créer une publication|crea (un )?post|' +
-      `no que você está pensando${mind}|what['’]s on your mind${mind}|¿qué estás pensando${mind}|` +
-      `que voulez-vous dire${mind}|exprimez-vous${mind}|a cosa stai pensando${mind})$`));
+    return explain ? (found ? 'ok' : action === 'post' ? 'caixa de publicação ausente ou repetida' : 'pesquisa ausente') : found;
   }
   if (action === 'searchmenu') {
     const menu = one(select(document,'[role="menu"]'));
-    return !!menu && one(select(menu,'[role="menuitem"]').filter(el=>/^(pesquisar|search|buscar|rechercher|cerca)$/.test(label(el))));
+    const item = menu && one(select(menu,'[role="menuitem"]').filter(el =>
+      /^(pesquisar|search|buscar|rechercher|cerca)$/.test(label(el)) || searchPage.test(label(el))));
+    return explain ? (item ? 'ok' : menu ? 'item Pesquisar ausente' : 'menu ausente') : item;
   }
   const editable = root => select(root,'[role="textbox"][contenteditable="true"]').length > 0;
   if (action === 'original') {
@@ -90,7 +107,8 @@ export function pageControl(action, id, name, text, selfId) {
     const modal = one(dialogs.filter(d => !editable(d)));
     const choice = modal && one(select(modal,'button,[role="button"]').filter(el => /\boriginal\b/.test(label(el)) &&
       /^(postar|publicar|post|publish|share|compartilhar|publier|pubblica)\b/.test(label(el))));
-    if (!choice) return false;
+    if (!choice) return no('opção Postar original ausente');
+    if (explain) return 'ok';
     choice.click();
     return true;
   }
@@ -99,60 +117,84 @@ export function pageControl(action, id, name, text, selfId) {
     // fechados, nunca aceitos. Janela com editor, ainda carregando, com a
     // escolha do texto original ou do envio em andamento fica como está.
     const modal = one(dialogs.filter(d => !editable(d)));
-    if (!modal) return false;
+    if (!modal) return no('aviso ausente');
     const words = norm(modal.innerText);
-    if (words.length < 15 || /\boriginal\b/.test(words) || /^(postando|publicando|posting|publishing)\b/.test(words)) return false;
+    if (words.length < 15 || /\boriginal\b/.test(words) || /^(postando|publicando|posting|publishing)\b/.test(words)) return no('janela que não é aviso');
     const close = button(modal,/^(agora não|not now|ahora no|pas maintenant|non ora|pular|skip|omitir)$/) ||
       button(modal,/^(fechar|close|cerrar|fermer|chiudi)$/);
-    if (!close) return false;
+    if (!close) return no('aviso sem botão de fechar');
+    if (explain) return 'ok';
     const heading = select(modal,'h1,h2,h3,[role="heading"]').map(el => (el.innerText || '').trim()).find(Boolean);
     close.click();
     return (heading || (modal.innerText || '').trim()).replace(/\s+/g,' ').slice(0,80);
   }
   const editors = ['editor','publish'].includes(action) ? dialogs.filter(editable) : [];
   const dialog = editors.length ? one(editors) : one(dialogs) || (composing && !dialogs.length && main);
-  if (!dialog) return false;
+  if (!dialog) return no(editors.length > 1 ? 'mais de uma janela com editor' : dialogs.length > 1 ? 'mais de uma janela' : 'janela ausente');
   // O título pode estar num cabeçalho ou só no rótulo da própria janela.
   const title = [...select(dialog,'h1,h2,[role="heading"]').map(label), norm(dialog.getAttribute?.('aria-label')),
     ...(dialog.getAttribute?.('aria-labelledby') || '').split(/\s+/).filter(Boolean)
       .map(ref => norm(document.getElementById(ref)?.innerText))].filter(Boolean);
   if (action === 'query' || action === 'results') {
-    if (!title.some(s=>s.includes(norm(name)) || searchPage.test(s) || /^(pesquisar|search|buscar|rechercher|cerca)\b/.test(s))) return false;
+    if (!title.some(s=>s.includes(norm(name)) || searchPage.test(s) || /^(pesquisar|search|buscar|rechercher|cerca)\b/.test(s))) {
+      return no('janela de pesquisa não reconhecida');
+    }
     const input = one(select(dialog,'input[type="search"],input[role="searchbox"]'));
-    if (action === 'query') return input;
-    return !!input && norm(input.value) === norm(text) && !!select(dialog,'[role="listitem"],[role="status"]').length;
+    if (action === 'query') return explain ? (input ? 'ok' : 'campo de pesquisa ausente') : input;
+    const ready = !!input && norm(input.value) === norm(text) && !!select(dialog,'[role="listitem"],[role="status"]').length;
+    return explain ? (ready ? 'ok' : 'resultados ausentes') : ready;
   }
   // Janela de post sem título: o editor de Página tem “Salvar como rascunho”,
   // que não existe em comentários nem em mensagens. Um título diferente bloqueia.
   const composer = /^(criar (uma )?(publicação|post)|create (a )?post|crear (una )?(publicación|post)|créer une publication|crea (un )?post)$/;
   if (title.length ? !title.some(s=>composer.test(s))
-    : !button(dialog,/^(salvar como rascunho|save as draft|guardar como borrador|enregistrer comme brouillon|salva come bozza)$/)) return false;
+    : !button(dialog,/^(salvar como rascunho|save as draft|guardar como borrador|enregistrer comme brouillon|salva come bozza)$/)) {
+    return no(title.length ? 'título da janela: ' + title.join(' | ').slice(0,60) : 'janela sem título e sem Salvar como rascunho');
+  }
   // O autor pode ser um link ou só o nome, inclusive repetido na prévia do
   // post. Todo link com o nome deve levar a esta Página. O perfil ativo já
   // foi confirmado pela barra superior acima.
   const authors = select(dialog,'a[href]').filter(a=>norm(a.innerText) === norm(name));
-  if (authors.some(a=>!target(a.href))) return false;
+  if (authors.some(a=>!target(a.href))) return no('autor com outro ID');
   if (!authors.length && !select(dialog,'*').some(el => label(el) === norm(name) &&
-    ![...(el.children || [])].some(child => label(child) === norm(name)))) return false;
+    ![...(el.children || [])].some(child => label(child) === norm(name)))) return no('nome da Página ausente na janela');
   const editor = one(select(dialog,'[role="textbox"][contenteditable="true"]'));
-  if (!editor) return false;
-  if (action === 'editor') return !norm(editor.innerText) && editor;
-  if (action === 'publish' && norm(editor.innerText) === norm(text)) {
+  if (!editor) return no('editor ausente ou repetido');
+  // Um rascunho anterior é substituído pelo texto do aquecimento.
+  if (action === 'editor') return explain ? 'ok' : editor;
+  if (action === 'publish') {
+    if (norm(editor.innerText) !== norm(text)) return no('texto do editor diferente do texto do aquecimento');
     const publish = button(dialog,/^(publicar|post|postar|publier|pubblica)$/);
-    if (publish) { publish.click(); return true; }
+    if (!publish) return no('botão Postar ausente ou repetido');
+    if (explain) return 'ok';
+    publish.click();
+    return true;
   }
-  return false;
+  return no('ação desconhecida');
 }
 
 // Executada no documento. Sem before, conta os posts com o texto. Com before,
-// confirma que surgiu um post novo com o texto e que o editor fechou.
+// confirma que surgiu um post novo com o texto e que o editor fechou. Cada
+// post mostra a mensagem num bloco cujo texto é exatamente o publicado; o
+// Facebook nem sempre marca os posts com role="article".
 export function pagePosts(text, before) {
   if (location.origin !== 'https://www.facebook.com') return before == null ? -1 : false;
   const norm = s => (s || '').normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase();
   const wanted = norm(text);
   if (!wanted) return before == null ? -1 : false;
-  const count = [...document.querySelectorAll('[role="article"],article')]
-    .filter(el => !el.parentElement?.closest('[role="article"],article') && norm(el.textContent).includes(wanted)).length;
+  const outside = el => !el.closest('[contenteditable="true"],[role="dialog"],[role="alertdialog"]');
+  const blocks = new Set();
+  const walker = document.createTreeWalker(document.body, 4 /* NodeFilter.SHOW_TEXT */);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const piece = norm(node.nodeValue);
+    if (piece.length < Math.min(20, wanted.length) || !wanted.includes(piece)) continue;
+    let el = node.parentElement;
+    while (el && norm(el.textContent).length < wanted.length) el = el.parentElement;
+    if (!el || norm(el.textContent) !== wanted || !outside(el)) continue;
+    while (el.parentElement && norm(el.parentElement.textContent) === wanted) el = el.parentElement;
+    blocks.add(el);
+  }
+  const count = blocks.size;
   if (before == null) return count;
   const open = [...document.querySelectorAll('[role="dialog"] [role="textbox"][contenteditable="true"]')]
     .some(el => norm(el.innerText) === wanted);
@@ -206,6 +248,7 @@ export function visibleControls(name) {
     parts.push('menu [' + labels(menu,'[role="menuitem"]',20) + ']');
   }
   if (!dialogs.length) parts.push('página [' + labels(document.querySelector('main,[role="main"]'),'button,[role="button"]',45) + ']');
+  parts.unshift('endereço ' + location.pathname);
   return parts.join(' · ').slice(0,2500);
 }
 
@@ -217,7 +260,7 @@ const steps = {
 const missing = step => Error('Controle da Página ausente: ' + step);
 
 // O diagnóstico nunca interrompe nem muda o resultado da sessão.
-async function describe(page, report, error, name) {
+async function describe(page, report, error, proof, text = null) {
   const step = /^Controle da Página ausente: (\w+)$/.exec(error?.message || '')?.[1];
   if (!steps[step]) {
     // Qualquer outra falha também fica no histórico com o motivo real.
@@ -225,10 +268,13 @@ async function describe(page, report, error, name) {
     if (detail) report.push('Detalhe técnico: ' + detail, 'diagnostic');
     return;
   }
-  try {
-    const seen = await page.evaluate(visibleControls,name);
-    if (typeof seen === 'string' && seen) report.push(steps[step] + ' não apareceu. Na tela: ' + seen, 'diagnostic');
-  } catch { /* Página fechada ou em navegação. */ }
+  // A própria conferência diz por que recusou, sem clicar em nada.
+  const why = step === 'followup' ? '' : await Promise.resolve()
+    .then(() => page.evaluate(pageControl,'?' + step,proof.id,proof.name,text,proof.selfId)).catch(() => '');
+  const seen = await Promise.resolve().then(() => page.evaluate(visibleControls,proof.name)).catch(() => '');
+  const reason = typeof why === 'string' && why && why !== 'ok' ? ' (motivo: ' + why + ')' : '';
+  const screen = typeof seen === 'string' && seen ? '. Na tela: ' + seen : '';
+  if (reason || screen) report.push(steps[step] + ' não apareceu' + reason + screen, 'diagnostic');
 }
 
 async function confirmActor(page, {id,name}) {
@@ -357,7 +403,9 @@ async function post(page,proof,text,report,authorize) {
   const before = await page.evaluate(pagePosts,text,null);
   await press(page,await control(page,'post',proof,report));
   const editor = await element(page,'editor',proof,15000);
-  await write(page,editor,text);
+  const draft = await Promise.resolve().then(() => editor.evaluate(node => !!(node.innerText || '').trim())).catch(() => false);
+  if (draft === true) report.push('O editor já tinha um rascunho. Ele foi substituído pelo texto do aquecimento.', 'diagnostic');
+  await write(page,editor,text,{replace:draft === true});
   await authorize();
   if (!await page.evaluate(pageControl,'publish',proof.id,proof.name,text,proof.selfId)) throw missing('publish');
   report.push('Clique em Publicar', 'attempt');
@@ -397,7 +445,7 @@ export default async function warmPage(page,plan,report,proof,authorize) {
     activity = 'search';
     report.push('Pesquisa dentro da Página · ' + term,'confirmed');
   } catch (error) {
-    await describe(page,report,error,proof.name);
+    await describe(page,report,error,actor,term);
     report.push('Pesquisa interna não confirmada. Etapa ignorada.','failed_recovery');
   }
   // Voltar ao destino verificado antes de abrir o editor. Nunca publicar
@@ -413,7 +461,7 @@ export default async function warmPage(page,plan,report,proof,authorize) {
       if (await post(page,author,text,report,()=>authorize('publish',proof))) activity = 'publication';
       else report.push('Publicação sem confirmação. Confira a Página antes de repetir.', 'unverified');
     } catch (error) {
-      await describe(page,report,error,proof.name);
+      await describe(page,report,error,author,text);
       report.push('Não foi possível confirmar o editor, o autor ou a publicação. Confira a Página antes de repetir.','unverified');
     }
   }

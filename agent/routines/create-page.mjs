@@ -39,19 +39,22 @@ export async function press(page, el) {
   await el.evaluate(node => { node.scrollIntoView({ block: 'center' }); node.click(); });
 }
 
+// Substituir seleciona todo o conteúdo do campo ou do editor, inclusive um
+// rascunho com vários parágrafos, e o texto novo entra no lugar.
 export async function write(page, el, text, { replace = false } = {}) {
-  if (await ensureRendering(page)) {
-    if (replace) await el.click({ clickCount: 3 });
-    return el.type(text);
-  }
-  await el.evaluate((node, value, clear) => {
-    node.focus();
-    if (clear) {
+  const rendering = await ensureRendering(page);
+  if (replace) {
+    await el.evaluate(node => {
+      node.focus();
       if (typeof node.select === 'function') node.select();
       else document.execCommand('selectAll');
-    }
+    });
+  }
+  if (rendering) return el.type(text);
+  await el.evaluate((node, value) => {
+    node.focus();
     document.execCommand('insertText', false, value);
-  }, text, replace);
+  }, text);
 }
 
 export async function enter(page, el) {

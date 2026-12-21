@@ -303,33 +303,47 @@ test('Página: sem botão de pesquisa, abre o menu de opções do perfil e escol
   assert.equal(pageControl('searchmenu',pageIdFb,pageName),false);
 });
 
-test('Página: post novo com o texto confirma a publicação. Post antigo igual ou editor aberto não confirmam',t=>{
-  const article=text=>({textContent:text,parentElement:{closest:()=>null}});
-  const articles=[article('Élodie Tremblay atualizou a foto da capa.'),article('Élodie Tremblay Bom dia, Canadá!')];
+test('Página: post novo com o texto confirma a publicação. Post antigo igual, prévia ou editor aberto não confirmam',t=>{
+  // Cada post: bloco da mensagem dentro do cartão, que também tem autor e botões.
+  const textNodes=[];
+  const card=extra=>({textContent:'Élodie Tremblay Agora '+extra+' Curtir Comentar',parentElement:null,closest:()=>null});
+  const post=(text,{inside=null}={})=>{
+    const holder=card(text);
+    const message={textContent:text,parentElement:holder,closest:s=>inside};
+    const inner={textContent:text,parentElement:message,closest:s=>inside};
+    textNodes.push({nodeValue:text,parentElement:inner});
+  };
+  post('Élodie Tremblay atualizou a foto da capa.');
+  post('Quality products at unbeatable prices. Discover more.');
   const editor=node('');
-  facebookPage(t,{buttons:[],articles,dialogs:[]});
-  const before=pagePosts('Bom dia, Canadá!',null);
+  globalThis.location=new URL(pageUrl);
+  globalThis.document={body:{},createTreeWalker:()=>{let i=0;return {nextNode:()=>textNodes[i++]||null};},
+    querySelectorAll:s=>s.includes('textbox')?[editor]:[]};
+  t.after(()=>{delete globalThis.location;delete globalThis.document;});
+  const text='Quality products at unbeatable prices. Discover more.';
+  const before=pagePosts(text,null);
   assert.equal(before,1);
-  assert.equal(pagePosts('Bom dia, Canadá!',before),false);
-  articles.push(article('Élodie Tremblay  Bom   dia, Canadá! Curtir Comentar'));
-  assert.equal(pagePosts('Bom dia, Canadá!',before),true);
-  globalThis.document.querySelectorAll=s=>s.startsWith('[role="dialog"] ')?[editor]:articles;
-  editor.innerText='Bom dia, Canadá!';
-  assert.equal(pagePosts('Bom dia, Canadá!',before),false);
+  assert.equal(pagePosts(text,before),false);
+  post('Quality   products at unbeatable prices.  Discover more.',{inside:{}});
+  assert.equal(pagePosts(text,before),false);
+  post('Quality products at unbeatable prices. Discover more.');
+  assert.equal(pagePosts(text,before),true);
+  editor.innerText=text;
+  assert.equal(pagePosts(text,before),false);
   globalThis.location=new URL('https://example.org/');
-  assert.equal(pagePosts('Bom dia, Canadá!',null),-1);
+  assert.equal(pagePosts(text,null),-1);
 });
 
 test('Página: diagnóstico lista os botões visíveis fora do feed, ou os da janela aberta',t=>{
   const hidden={...node('Oculto'),checkVisibility:()=>false};
   facebookPage(t,{buttons:[node('Editar'),node('',{label:'Ver mais opções'}),hidden,node('No que você está pensando?'),node('Editar')]});
-  assert.equal(visibleControls(pageName),'página [Editar | Ver mais opções | No que você está pensando?]');
+  assert.equal(visibleControls(pageName),'endereço /profile.php · página [Editar | Ver mais opções | No que você está pensando?]');
   const span=node(pageName);
   const dialog={...node(''),getAttribute:k=>k==='aria-label'?'Criar post':null,
     querySelectorAll:s=>s.startsWith('h1')?[]:s.startsWith('button')?[node('Postar')]:
       s==='a[href]'?[]:s==='*'?[node(pageName,{children:[span]}),span,node('Público')]:[node('')]};
   globalThis.document.querySelectorAll=s=>s==='[role="dialog"],[role="alertdialog"]'?[dialog]:[];
-  assert.equal(visibleControls(pageName),'janela: rótulo [Criar post] títulos [] botões [Postar] links [] editores 1 · nome da Página 1x');
+  assert.equal(visibleControls(pageName),'endereço /profile.php · janela: rótulo [Criar post] títulos [] botões [Postar] links [] editores 1 · nome da Página 1x');
 });
 
 test('Página: quando a pesquisa e a caixa de publicação não aparecem, o histórico registra o que estava na tela',async t=>{
@@ -609,4 +623,91 @@ test('aba sem desenho: o histórico avisa e a publicação segue pelo documento.
   assert.ok(rows.some(e=>e.status==='diagnostic' && /^A aba do Dolphin não está sendo exibida/.test(e.message)));
   assert.ok(rows.some(e=>e.status==='diagnostic' && /^Detalhe técnico: Runtime\.callFunctionOn timed out/.test(e.message)));
   assert.ok(rows.some(e=>e.message==='Publicação encontrada na Página' && e.status==='confirmed'));
+});
+
+// Sessão 65 (FB-001): o menu tem “Pesquisar nesta Página”, e com a janela
+// de post aberta o Facebook marca a barra superior e a Página com aria-hidden.
+test('menu da Página com “Pesquisar nesta Página” é aceito',t=>{
+  facebookPage(t,{buttons:[]});
+  const item=node('Pesquisar nesta Página');
+  const menu={...node(''),querySelectorAll:()=>[node('Registro de atividades'),item,node('Status da Página')]};
+  globalThis.document.querySelectorAll=s=>s==='[role="menu"]'?[menu]:[];
+  assert.equal(pageControl('searchmenu',pageIdFb,pageName),item);
+  assert.equal(pageControl('?searchmenu',pageIdFb,pageName),'ok');
+  globalThis.document.querySelectorAll=()=>[];
+  assert.equal(pageControl('?searchmenu',pageIdFb,pageName),'menu ausente');
+});
+
+test('janela de post aberta: barra superior e título da Página com aria-hidden ainda provam o perfil ativo',t=>{
+  const hiddenAncestor=s=>s.includes('aria-hidden')?{}:null;
+  const covered=(text,extra)=>({...node(text,extra),closest:hiddenAncestor});
+  const editor=node('');
+  const postar={...node('Postar'),click(){}};
+  const composer={...node(''),getAttribute:k=>k==='aria-label'?'Criar post':null,
+    querySelectorAll:s=>s.startsWith('h1')?[]:s==='a[href]'?[]:s==='*'?[node(pageName)]:
+      s.startsWith('button')?[node('Salvar como rascunho'),postar]:[editor]};
+  const main={querySelectorAll:s=>s.startsWith('h1')?[covered(pageName)]:[]};
+  const banner={querySelectorAll:()=>[covered('Seu perfil',{href:pageUrl})]};
+  globalThis.location=new URL(pageUrl);
+  globalThis.document={querySelector:s=>s.startsWith('main')?main:banner,
+    querySelectorAll:s=>s==='[role="dialog"],[role="alertdialog"]'?[composer]:[]};
+  t.after(()=>{delete globalThis.location;delete globalThis.document;});
+  assert.equal(pageControl('editor',pageIdFb,pageName),editor);
+  editor.innerText='Bom dia, Canadá!';
+  assert.equal(pageControl('?publish',pageIdFb,pageName,'Bom dia, Canadá!'),'ok');
+  assert.equal(pageControl('?publish',pageIdFb,pageName,'Outro texto'),'texto do editor diferente do texto do aquecimento');
+  // Um link “Seu perfil” de outra conta continua bloqueando, oculto ou não.
+  banner.querySelectorAll=()=>[covered('Seu perfil',{href:pageLink('987654321')})];
+  assert.equal(pageControl('?editor',pageIdFb,pageName),'perfil ativo é outro');
+  assert.equal(pageControl('editor',pageIdFb,pageName),false);
+});
+
+test('modo explicação diz o motivo da recusa e nunca clica',t=>{
+  const {editor,state,press,clicks}=composerPage(t);
+  editor.innerText='Bom dia, Canadá!';
+  assert.equal(pageControl('?publish',pageIdFb,pageName,'Bom dia, Canadá!'),'ok');
+  state.modal=modalOf('Adicione um botão do WhatsApp à sua Página.',[press('Fechar')]);
+  assert.equal(pageControl('?dismiss',pageIdFb,pageName),'ok');
+  state.modal=modalOf('Escolha.',[press('Postar original')]);
+  assert.equal(pageControl('?original',pageIdFb,pageName),'ok');
+  assert.deepEqual(clicks(),[]);
+  globalThis.location=new URL('https://www.facebook.com/groups/feed/');
+  assert.equal(pageControl('?editor',pageIdFb,pageName),'endereço /groups/feed/');
+});
+
+test('rascunho no editor é substituído e anotado. O diagnóstico traz o motivo da recusa',async t=>{
+  const {run,report}=publishFlow(t,['done']);
+  await run();
+  assert.ok(!report.serialize().some(e=>/rascunho/.test(e.message)));
+  t.mock.restoreAll();
+  t.mock.method(globalThis,'setTimeout',fn=>{fn();return 0;});
+  let current=pageUrl;
+  const typed=[];
+  const editorHandle={click:async()=>{},type:async text=>typed.push(text),
+    evaluate:async fn=>String(fn).includes('innerText')?true:undefined};
+  const page={url:()=>current,
+    async goto(url){current=url;return {status:()=>200,request:()=>({redirectChain:()=>[]}),url:()=>current};},
+    async evaluate(fn,action){
+      if(fn===pageRenders) return true;
+      if(fn===inspectDocument) return {url:current,title:pageName,ready:true};
+      if(fn===pagePosts) return 0;
+      if(fn===visibleControls) return 'endereço /post/create · janela: rótulo [Criar post]';
+      if(fn===pageControl && action==='?publish') return 'botão Postar ausente ou repetido';
+      return false;
+    },
+    async waitForFunction(fn,opts,kind){
+      if(fn===pageControl && kind==='identify') return {jsonValue:async()=>'direct',dispose:async()=>{}};
+      if(fn===pageControl && kind==='search') throw Error('timeout');
+      if(fn===pageControl && kind==='editor') return {asElement:()=>editorHandle};
+      if(fn===pageControl) return {asElement:()=>({click:async()=>{}})};
+      return {dispose:async()=>{}};
+    }
+  };
+  const rows=createReport();
+  await assert.rejects(warmPage(page,{page_category:'shopping',page_posts:['Bom dia, Canadá!']},rows,
+    {managed:true,admin:true,id:pageIdFb,name:pageName},async()=>{}),/Nenhuma pesquisa ou publicação/);
+  const messages=rows.serialize().map(e=>e.message);
+  assert.ok(messages.includes('O editor já tinha um rascunho. Ele foi substituído pelo texto do aquecimento.'));
+  assert.deepEqual(typed,['Bom dia, Canadá!']);
+  assert.ok(messages.includes('Botão Publicar não apareceu (motivo: botão Postar ausente ou repetido). Na tela: endereço /post/create · janela: rótulo [Criar post]'));
 });
