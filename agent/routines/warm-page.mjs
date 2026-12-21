@@ -1,4 +1,3 @@
-import { recordPublication } from '../history.mjs';
 import { inspectDocument, visitPage } from '../navigation.mjs';
 import { adminPage, pageId, pageLink, pageRenderWait } from './create-page.mjs';
 
@@ -25,18 +24,25 @@ export function pageControl(action, id, name, text, selfId) {
     return url.pathname === '/profile.php' ? ids.length === 1 && ids[0] === id
       : !ids.length && url.pathname.replace(/\/$/,'') === '/' + id;
   }
-  if (!/^[1-9]\d{4,19}$/.test(id) || !norm(name) || !target(location.href)) return false;
+  // O editor de post da Página abre em /post/create, fora do endereço da
+  // Página. Ali só valem as ações do editor, e a barra superior continua
+  // obrigada a confirmar a Página como perfil ativo.
+  const route = facebook(location.href);
+  const composing = !!route && /^\/post\/create\/?$/.test(route.pathname) && ['editor','publish','original','dismiss'].includes(action);
+  if (!/^[1-9]\d{4,19}$/.test(id) || !norm(name) || (!composing && !target(location.href))) return false;
   const main = document.querySelector('main,[role="main"]');
   const banner = document.querySelector('[role="banner"]') || document.querySelector('header');
-  if (!main || !banner) return false;
+  if (!banner || (!composing && !main)) return false;
   const named = el => label(el) === norm(name);
-  const titles = select(main,'h1,[role="heading"][aria-level="1"]');
-  if (!titles.some(named)) {
-    if (titles.length || !select(main,'button,[role="button"]').some(named)) return false;
-    if (!select(document,'nav,[role="navigation"]').some(nav=>{
-      const headings = select(nav,'h1,h2,h3,[role="heading"]');
-      return headings.some(named) && headings.some(el=>/^(gerenciar página|manage page)$/.test(label(el)));
-    })) return false;
+  if (!composing) {
+    const titles = select(main,'h1,[role="heading"][aria-level="1"]');
+    if (!titles.some(named)) {
+      if (titles.length || !select(main,'button,[role="button"]').some(named)) return false;
+      if (!select(document,'nav,[role="navigation"]').some(nav=>{
+        const headings = select(nav,'h1,h2,h3,[role="heading"]');
+        return headings.some(named) && headings.some(el=>/^(gerenciar página|manage page)$/.test(label(el)));
+      })) return false;
+    }
   }
   // A barra global identifica a conta ativa. A navegação lateral também tem
   // uma Central de Anúncios, mas ela pertence à Página que estamos visitando.
@@ -56,7 +62,7 @@ export function pageControl(action, id, name, text, selfId) {
   }
   if (action === 'identify') return 'direct';
   if (action === 'actor') return true;
-  const dialogs = select(document,'[role="dialog"]');
+  const dialogs = select(document,'[role="dialog"],[role="alertdialog"]');
   const searchPage = /^(pesquisar nesta página|search this page|buscar en esta página|rechercher sur cette page|cerca in questa pagina)$/;
   if (action === 'post' || action === 'search') {
     if (dialogs.length) return false;
@@ -77,11 +83,38 @@ export function pageControl(action, id, name, text, selfId) {
     const menu = one(select(document,'[role="menu"]'));
     return !!menu && one(select(menu,'[role="menuitem"]').filter(el=>/^(pesquisar|search|buscar|rechercher|cerca)$/.test(label(el))));
   }
-  const dialog = one(dialogs);
+  const editable = root => select(root,'[role="textbox"][contenteditable="true"]').length > 0;
+  if (action === 'original') {
+    // Depois de Postar, o Facebook pode perguntar qual versão publicar. Só a
+    // opção do texto original é aceita, numa janela sem editor.
+    const modal = one(dialogs.filter(d => !editable(d)));
+    const choice = modal && one(select(modal,'button,[role="button"]').filter(el => /\boriginal\b/.test(label(el)) &&
+      /^(postar|publicar|post|publish|share|compartilhar|publier|pubblica)\b/.test(label(el))));
+    if (!choice) return false;
+    choice.click();
+    return true;
+  }
+  if (action === 'dismiss') {
+    // Avisos do Facebook, como o de adicionar um botão do WhatsApp, são só
+    // fechados, nunca aceitos. Janela com editor, ainda carregando, com a
+    // escolha do texto original ou do envio em andamento fica como está.
+    const modal = one(dialogs.filter(d => !editable(d)));
+    if (!modal) return false;
+    const words = norm(modal.innerText);
+    if (words.length < 15 || /\boriginal\b/.test(words) || /^(postando|publicando|posting|publishing)\b/.test(words)) return false;
+    const close = button(modal,/^(agora não|not now|ahora no|pas maintenant|non ora|pular|skip|omitir)$/) ||
+      button(modal,/^(fechar|close|cerrar|fermer|chiudi)$/);
+    if (!close) return false;
+    const heading = select(modal,'h1,h2,h3,[role="heading"]').map(el => (el.innerText || '').trim()).find(Boolean);
+    close.click();
+    return (heading || (modal.innerText || '').trim()).replace(/\s+/g,' ').slice(0,80);
+  }
+  const editors = ['editor','publish'].includes(action) ? dialogs.filter(editable) : [];
+  const dialog = editors.length ? one(editors) : one(dialogs) || (composing && !dialogs.length && main);
   if (!dialog) return false;
   // O título pode estar num cabeçalho ou só no rótulo da própria janela.
-  const title = [...select(dialog,'h1,h2,[role="heading"]').map(label), norm(dialog.getAttribute('aria-label')),
-    ...(dialog.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+  const title = [...select(dialog,'h1,h2,[role="heading"]').map(label), norm(dialog.getAttribute?.('aria-label')),
+    ...(dialog.getAttribute?.('aria-labelledby') || '').split(/\s+/).filter(Boolean)
       .map(ref => norm(document.getElementById(ref)?.innerText))].filter(Boolean);
   if (action === 'query' || action === 'results') {
     if (!title.some(s=>s.includes(norm(name)) || searchPage.test(s) || /^(pesquisar|search|buscar|rechercher|cerca)\b/.test(s))) return false;
@@ -126,6 +159,29 @@ export function pagePosts(text, before) {
   return before >= 0 && count > before && !open;
 }
 
+// Executada no documento depois de Postar. 'choice' quando o Facebook pergunta
+// se publica o texto original, 'done' quando o editor com o texto fechou e
+// nada indica envio em andamento. Elementos ocultos contam: o editor fica
+// atrás da janela e do aviso “Postando” enquanto o post é enviado.
+export function publishState(text) {
+  if (location.origin !== 'https://www.facebook.com') return false;
+  const norm = s => (s || '').normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase();
+  const visible = el => el.getClientRects().length && el.checkVisibility({visibilityProperty:true,opacityProperty:true});
+  const label = el => norm(el.getAttribute('aria-label') || el.innerText);
+  const textbox = '[role="textbox"][contenteditable="true"]';
+  const modals = [...document.querySelectorAll('[role="dialog"],[role="alertdialog"]')].filter(el => visible(el) && !el.querySelector(textbox));
+  if (modals.some(m => [...m.querySelectorAll('button,[role="button"]')].some(el => visible(el) && /\boriginal\b/.test(label(el))))) return 'choice';
+  const sending = /^(postando|publicando|posting|publishing|publicación en curso)…?\.{0,3}$/;
+  const posting = [...document.querySelectorAll('span,[role="status"],[role="progressbar"]')]
+    .some(el => visible(el) && sending.test(norm(el.innerText)));
+  if ([...document.querySelectorAll(textbox)].some(el => norm(el.innerText) === norm(text))) {
+    // Um aviso com texto, sem o envio em andamento, pode estar segurando o post.
+    return !posting && modals.some(m => norm(m.innerText).length >= 15 && !/^(postando|publicando|posting|publishing)\b/.test(norm(m.innerText)))
+      ? 'modal' : false;
+  }
+  return posting ? false : 'done';
+}
+
 // Executada no documento quando um controle não aparece. Lista só rótulos de
 // botões, títulos e itens de menu fora do feed, para ajustar a rotina.
 export function visibleControls(name) {
@@ -136,7 +192,7 @@ export function visibleControls(name) {
   const labels = (root, selector, max) => !root ? '' : [...new Set([...root.querySelectorAll(selector)].filter(visible)
     .map(el => norm(el.getAttribute('aria-label') || el.innerText).slice(0,40)).filter(Boolean))].slice(0,max).join(' | ');
   const parts = [];
-  const dialogs = [...document.querySelectorAll('[role="dialog"]')].filter(visible);
+  const dialogs = [...document.querySelectorAll('[role="dialog"],[role="alertdialog"]')].filter(visible);
   for (const dialog of dialogs.slice(0,2)) {
     const own = [dialog.getAttribute('aria-label'), ...(dialog.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
       .map(ref => document.getElementById(ref)?.innerText)].map(s => norm(s).slice(0,40)).filter(Boolean).join(' | ');
@@ -155,7 +211,8 @@ export function visibleControls(name) {
 
 const steps = {
   search: 'Botão de pesquisa da Página', searchmenu: 'Item Pesquisar do menu da Página', query: 'Campo de pesquisa da Página',
-  results: 'Resultado da pesquisa', post: 'Caixa de publicação', editor: 'Editor da publicação', publish: 'Botão Publicar'
+  results: 'Resultado da pesquisa', post: 'Caixa de publicação', editor: 'Editor da publicação', publish: 'Botão Publicar',
+  original: 'Opção Postar original', followup: 'Conclusão da publicação'
 };
 const missing = step => Error('Controle da Página ausente: ' + step);
 
@@ -207,10 +264,10 @@ async function confirmActor(page, {id,name}) {
   }
 }
 
-async function element(page,action,proof) {
+async function element(page,action,proof,timeout=5000) {
   let handle;
   try {
-    handle = await page.waitForFunction(pageControl,{timeout:5000},action,proof.id,proof.name,null,proof.selfId);
+    handle = await page.waitForFunction(pageControl,{timeout},action,proof.id,proof.name,null,proof.selfId);
   } catch (cause) {
     throw Object.assign(missing(action),{cause});
   }
@@ -219,8 +276,8 @@ async function element(page,action,proof) {
   return el;
 }
 
-async function search(page, proof, term) {
-  await (await element(page,'search',proof)).click();
+async function search(page, proof, term, report) {
+  await (await control(page,'search',proof,report)).click();
   let field;
   try {
     field = await element(page,'query',proof);
@@ -238,22 +295,81 @@ async function search(page, proof, term) {
   }
 }
 
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// Fecha avisos que cobrem a Página, como o do botão do WhatsApp.
+async function dismissNotices(page,proof,report) {
+  let closed = 0;
+  for (let n = 0; n < 3; n++) {
+    const notice = await page.evaluate(pageControl,'dismiss',proof.id,proof.name,null,proof.selfId).catch(() => false);
+    if (typeof notice !== 'string' || !notice) break;
+    report.push('Aviso fechado: ' + notice, 'dismissed');
+    closed++;
+    await pause(1000);
+  }
+  return closed;
+}
+
+// O controle pode estar atrás de um aviso que surgiu depois de carregar.
+async function control(page,action,proof,report) {
+  try {
+    return await element(page,action,proof);
+  } catch (error) {
+    if (!await dismissNotices(page,proof,report)) throw error;
+    return element(page,action,proof);
+  }
+}
+
+async function publishState$(page,text,timeout) {
+  try {
+    const handle = await page.waitForFunction(publishState,{timeout,polling:250},text);
+    try { return await handle.jsonValue(); } finally { await handle.dispose(); }
+  } catch {
+    return null;
+  }
+}
+
+// Espera o resultado de Postar. Nunca sai da tela antes do fim do envio.
+// Um aviso que segura o post é fechado, no máximo três vezes.
+async function publishing(page,proof,text,report,timeout) {
+  const end = Date.now() + timeout;
+  let closed = 0;
+  for (;;) {
+    const left = end - Date.now();
+    if (left <= 0) return null;
+    const state = await publishState$(page,text,left);
+    if (state !== 'modal') return state;
+    // A janela pode ainda estar montando. Confira de novo antes de fechar.
+    await pause(1500);
+    if (await publishState$(page,text,1000) !== 'modal') continue;
+    if (closed >= 3 || !await dismissNotices(page,proof,report)) return 'modal';
+    closed++;
+  }
+}
+
 async function post(page,proof,text,report,authorize) {
-  await (await element(page,'post',proof)).click();
-  const editor = await element(page,'editor',proof);
-  await editor.type(text);
-  const previous = await page.evaluate(() => [...document.querySelectorAll('[role="alert"],[role="status"]')]
-    .map(el => el.innerText?.trim().replace(/\s+/g,' ')));
+  // Contar antes de abrir o editor, que pode sair do endereço da Página.
   const before = await page.evaluate(pagePosts,text,null);
+  await (await control(page,'post',proof,report)).click();
+  const editor = await element(page,'editor',proof,15000);
+  await editor.type(text);
   await authorize();
   if (!await page.evaluate(pageControl,'publish',proof.id,proof.name,text,proof.selfId)) throw missing('publish');
   report.push('Clique em Publicar', 'attempt');
-  await recordPublication(page,report,previous);
-  if (report.serialize().at(-1)?.status === 'confirmed') return true;
-  // Nem sempre o Facebook mostra um aviso. O post novo na Página também confirma.
+  // A pergunta sobre o texto original aparece só na primeira publicação.
+  let state = await publishing(page,proof,text,report,20000);
+  if (state === 'choice') {
+    if (!await page.evaluate(pageControl,'original',proof.id,proof.name,text,proof.selfId)) throw missing('original');
+    report.push('Clique em Postar original', 'attempt');
+    state = await publishing(page,proof,text,report,45000);
+  }
+  if (state !== 'done') throw missing('followup');
+  // A confirmação é o post novo com o texto na própria Página. Um post antigo
+  // com o mesmo texto já estava na contagem anterior.
   if (typeof before !== 'number' || before < 0) return false;
+  if (!await visitPage(page,pageLink(proof.id),report,'Conferir publicação na Página',1000,pageRenderWait)) return false;
   try {
-    await (await page.waitForFunction(pagePosts,{timeout:10000,polling:500},text,before)).dispose();
+    await (await page.waitForFunction(pagePosts,{timeout:15000,polling:500},text,before)).dispose();
   } catch {
     return false;
   }
@@ -269,7 +385,7 @@ export default async function warmPage(page,plan,report,proof,authorize) {
   const term = plan.page_category_label || plan.page_category || proof.name;
   let activity;
   try {
-    await search(page,actor,term);
+    await search(page,actor,term,report);
     activity = 'search';
     report.push('Pesquisa dentro da Página · ' + term,'confirmed');
   } catch (error) {

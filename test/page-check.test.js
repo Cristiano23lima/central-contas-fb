@@ -69,6 +69,8 @@ function browser({exists=true, actor=true, noName=false, noAdmin=false, noResult
       if(fn===creationGate) return gate;
       if(fn===adminPage) return !noAdmin;
       if(fn===pageControl) {calls.push(action);return action==='actor'?actor:post;}
+      // Contagem de posts com o texto antes de abrir o editor.
+      if(fn.name==='pagePosts') return 0;
       return [];
     },
     async waitForFunction(fn,opts,kind) {
@@ -97,6 +99,9 @@ function browser({exists=true, actor=true, noName=false, noAdmin=false, noResult
       }
       if(fn===pageControl && (kind==='post' && !post || noResult && kind==='results')) throw Error('sem controle');
       if(fn.name==='findPublicationNotice') return {evaluate:async()=> 'Publicação publicada',dispose:async()=>{}};
+      // Depois de Postar, o editor fecha e o post novo aparece na Página.
+      if(fn.name==='publishState') return {jsonValue:async()=>'done',dispose:async()=>{}};
+      if(fn.name==='pagePosts') return {dispose:async()=>{}};
       return {asElement:()=>({
         click:async()=>{calls.push(kind);if(kind==='submit'&&!noResult)created=true;},
         type:async text=>calls.push('type '+text), press:async()=>{},evaluate:async()=>name

@@ -6,7 +6,7 @@ import { fixture } from './helpers/operations-db.js';
 import { createReport } from '../agent/history.mjs';
 import { inspectDocument } from '../agent/navigation.mjs';
 import createBM, { businessId } from '../agent/routines/create-bm.mjs';
-import warmPage, { pageControl, pagePosts, visibleControls } from '../agent/routines/warm-page.mjs';
+import warmPage, { pageControl, pagePosts, publishState, visibleControls } from '../agent/routines/warm-page.mjs';
 import { pageLink } from '../agent/routines/create-page.mjs';
 
 async function setup(t, codes = ['FB-001']) {
@@ -210,7 +210,7 @@ function facebookPage(t, {buttons, dialogs=[], articles=[], menus=[]}) {
   globalThis.location = new URL(pageUrl);
   globalThis.document = {
     querySelector:s=>s.startsWith('main')?main:banner,
-    querySelectorAll:s=>s==='[role="dialog"]'?dialogs:s==='[role="menu"]'?menus:
+    querySelectorAll:s=>s==='[role="dialog"],[role="alertdialog"]'?dialogs:s==='[role="menu"]'?menus:
       s.startsWith('[role="dialog"] ')?dialogs.flatMap(d=>d.querySelectorAll('[role="textbox"][contenteditable="true"]')):articles
   };
   t.after(()=>{delete globalThis.location;delete globalThis.document;});
@@ -231,7 +231,7 @@ test('Página: a caixa “No que você está pensando?” abre o editor. Duas ca
   buttons.push(node('Criar publicação'));
   assert.equal(pageControl('post',pageIdFb,pageName),false);
   buttons.pop();
-  globalThis.document.querySelectorAll=s=>s==='[role="dialog"]'?[node('')]:[];
+  globalThis.document.querySelectorAll=s=>s==='[role="dialog"],[role="alertdialog"]'?[node('')]:[];
   assert.equal(pageControl('post',pageIdFb,pageName),false);
   assert.equal(pageControl('search',pageIdFb,pageName),false);
 });
@@ -328,7 +328,7 @@ test('Página: diagnóstico lista os botões visíveis fora do feed, ou os da ja
   const dialog={...node(''),getAttribute:k=>k==='aria-label'?'Criar post':null,
     querySelectorAll:s=>s.startsWith('h1')?[]:s.startsWith('button')?[node('Postar')]:
       s==='a[href]'?[]:s==='*'?[node(pageName,{children:[span]}),span,node('Público')]:[node('')]};
-  globalThis.document.querySelectorAll=s=>s==='[role="dialog"]'?[dialog]:[];
+  globalThis.document.querySelectorAll=s=>s==='[role="dialog"],[role="alertdialog"]'?[dialog]:[];
   assert.equal(visibleControls(pageName),'janela: rótulo [Criar post] títulos [] botões [Postar] links [] editores 1 · nome da Página 1x');
 });
 
@@ -382,4 +382,156 @@ test('Página: pesquisa pelo menu conta como atividade da sessão, sem publicar'
   assert.equal(result,'search');
   assert.deepEqual(steps,['clicar search','clicar searchmenu','digitar Compras e varejo']);
   assert.ok(report.serialize().some(e=>e.message==='Pesquisa dentro da Página · Compras e varejo' && e.status==='confirmed'));
+});
+
+// Tela vista nos prints da FB-001: facebook.com/post/create com “Criar post”,
+// prévia, “Salvar como rascunho”, “Programar” e “Postar”.
+const composerUrl = 'https://www.facebook.com/post/create';
+function composerPage(t, {actor=pageUrl, modal=null}={}) {
+  let clicks=[];
+  const editor=node('');
+  const press=text=>({...node(text),click:()=>clicks.push(text)});
+  const composer={...node('Criar post'),querySelector:s=>s.includes('textbox')?editor:null,
+    querySelectorAll:s=>s.startsWith('h1')?[]:s==='a[href]'?[]:s==='*'?[node(pageName)]:
+      s.startsWith('button')?[press('Salvar como rascunho'),press('Programar'),press('Postar')]:[editor]};
+  const state={modal};
+  globalThis.location=new URL(composerUrl);
+  globalThis.document={
+    querySelector:s=>s.startsWith('main')?null:{querySelectorAll:()=>[node('Seu perfil',{href:actor})]},
+    querySelectorAll:s=>s==='[role="dialog"],[role="alertdialog"]'?[composer,...(state.modal?[state.modal]:[])]:
+      s.includes('textbox')?[editor]:[]
+  };
+  t.after(()=>{delete globalThis.location;delete globalThis.document;});
+  return {editor,state,clicks:()=>clicks,press};
+}
+const modalOf=(text,buttons)=>({...node(text),querySelector:()=>null,
+  querySelectorAll:s=>s.startsWith('h1')?[node(text.split('.')[0])]:s.startsWith('button')?buttons:[]});
+
+test('editor em /post/create: escreve e posta só com a Página como perfil ativo. Outras ações ali são recusadas',t=>{
+  const {editor,clicks}=composerPage(t);
+  assert.equal(pageControl('editor',pageIdFb,pageName),editor);
+  editor.innerText='Bom dia, Canadá!';
+  assert.equal(pageControl('publish',pageIdFb,pageName,'Bom dia, Canadá!'),true);
+  assert.deepEqual(clicks(),['Postar']);
+  assert.equal(pageControl('post',pageIdFb,pageName),false);
+  assert.equal(pageControl('search',pageIdFb,pageName),false);
+  globalThis.document.querySelector=s=>s.startsWith('main')?null:{querySelectorAll:()=>[node('Seu perfil',{href:pageLink('987654321')})]};
+  assert.equal(pageControl('publish',pageIdFb,pageName,'Bom dia, Canadá!'),false);
+  assert.deepEqual(clicks(),['Postar']);
+});
+
+test('pergunta depois de Postar: escolhe só “Postar original”, numa janela sem editor',t=>{
+  const {state,press}=composerPage(t);
+  const original=press('Postar original');
+  state.modal=modalOf('Escolha a versão do seu post.',[press('Usar sugestão'),original]);
+  assert.equal(pageControl('original',pageIdFb,pageName),true);
+  state.modal=modalOf('Escolha a versão do seu post.',[press('Usar sugestão')]);
+  assert.equal(pageControl('original',pageIdFb,pageName),false);
+  state.modal=modalOf('Escolha.',[press('Postar original'),press('Publicar original')]);
+  assert.equal(pageControl('original',pageIdFb,pageName),false);
+});
+
+test('aviso do WhatsApp é fechado, nunca aceito. Janela carregando, envio ou escolha do original ficam como estão',t=>{
+  const {state,press}=composerPage(t);
+  const fechar=press('Fechar'), depois=press('Agora não'), aceitar=press('Adicionar botão');
+  let clicked=[];
+  for (const b of [fechar,depois,aceitar]) b.click=()=>clicked.push(b.innerText);
+  state.modal=modalOf('Adicione um botão do WhatsApp à sua Página. Os clientes falam com você.',[aceitar,fechar]);
+  assert.equal(pageControl('dismiss',pageIdFb,pageName),'Adicione um botão do WhatsApp à sua Página');
+  state.modal=modalOf('Adicione um botão do WhatsApp à sua Página. Os clientes falam com você.',[aceitar,depois,fechar]);
+  pageControl('dismiss',pageIdFb,pageName);
+  assert.deepEqual(clicked,['Fechar','Agora não']);
+  for (const text of ['','Postando','Postar original ou usar a sugestão de texto melhorada?']) {
+    state.modal=modalOf(text,[fechar]);
+    assert.equal(pageControl('dismiss',pageIdFb,pageName),false);
+  }
+  state.modal=modalOf('Adicione um botão do WhatsApp à sua Página.',[aceitar]);
+  assert.equal(pageControl('dismiss',pageIdFb,pageName),false);
+  assert.deepEqual(clicked,['Fechar','Agora não']);
+});
+
+test('depois de Postar: espera o envio, reconhece a pergunta do original e um aviso que segura o post',t=>{
+  const {editor,state,press}=composerPage(t);
+  const spans=[];
+  const query=globalThis.document.querySelectorAll;
+  globalThis.document.querySelectorAll=s=>s.startsWith('span')?spans:query(s);
+  editor.innerText='Bom dia, Canadá!';
+  assert.equal(publishState('Bom dia, Canadá!'),false);
+  state.modal=modalOf('',[press('Fechar')]);
+  assert.equal(publishState('Bom dia, Canadá!'),false);
+  state.modal=modalOf('Escolha a versão.',[press('Postar original')]);
+  assert.equal(publishState('Bom dia, Canadá!'),'choice');
+  state.modal=modalOf('Adicione um botão do WhatsApp à sua Página.',[press('Fechar')]);
+  assert.equal(publishState('Bom dia, Canadá!'),'modal');
+  state.modal=null;
+  spans.push(node('Postando'));
+  assert.equal(publishState('Bom dia, Canadá!'),false);
+  editor.innerText='';
+  assert.equal(publishState('Bom dia, Canadá!'),false);
+  spans.length=0;
+  assert.equal(publishState('Bom dia, Canadá!'),'done');
+});
+
+function publishFlow(t,states,{dismiss=[],posted=true}={}) {
+  t.mock.method(globalThis,'setTimeout',fn=>{fn();return 0;});
+  let current=pageUrl;
+  const steps=[];
+  const control=kind=>({click:async()=>{steps.push('clicar '+kind);if(kind==='post')current=composerUrl;},
+    type:async text=>steps.push('digitar '+text),press:async()=>{}});
+  const page={url:()=>current,
+    async goto(url){current=url;steps.push('abrir Página');return {status:()=>200,request:()=>({redirectChain:()=>[]}),url:()=>current};},
+    async evaluate(fn,action){
+      if(fn===inspectDocument) return {url:current,title:pageName,ready:true};
+      if(fn===pagePosts) return 0;
+      if(fn===pageControl && action==='publish'){steps.push('Postar');return true;}
+      if(fn===pageControl && action==='original'){steps.push('Postar original');return true;}
+      // O aviso surge só depois de Postar.
+      if(fn===pageControl && action==='dismiss'){if(!steps.includes('Postar'))return false;const d=dismiss.shift();if(d)steps.push('fechar '+d);return d||false;}
+      if(fn===visibleControls) return 'janela: rótulo [] títulos [] botões [Postar] links [] editores 1 · nome da Página 1x';
+      return false;
+    },
+    async waitForFunction(fn,opts,kind){
+      if(fn===pageControl && kind==='identify') return {jsonValue:async()=>'direct',dispose:async()=>{}};
+      if(fn===pageControl && ['search'].includes(kind)) throw Error('timeout');
+      if(fn===pageControl) return {asElement:()=>control(kind)};
+      if(fn===publishState){const s=states.shift();if(s===undefined)throw Error('timeout');return {jsonValue:async()=>s,dispose:async()=>{}};}
+      if(fn===pagePosts){if(!posted)throw Error('timeout');return {dispose:async()=>{}};}
+      return {dispose:async()=>{}};
+    }
+  };
+  const report=createReport();
+  const run=()=>warmPage(page,{page_category:'shopping',page_posts:['Bom dia, Canadá!']},report,
+    {managed:true,admin:true,id:pageIdFb,name:pageName},async()=>steps.push('Central autorizou'));
+  return {run,steps,report};
+}
+
+test('publicação na primeira vez: Postar, “Postar original”, fim do envio e post conferido na Página',async t=>{
+  const {run,steps,report}=publishFlow(t,['choice','done']);
+  assert.equal(await run(),'publication');
+  assert.deepEqual(steps.filter(s=>!s.startsWith('abrir')),
+    ['clicar post','digitar Bom dia, Canadá!','Central autorizou','Postar','Postar original']);
+  assert.equal(steps.at(-1),'abrir Página');
+  const rows=report.serialize();
+  assert.ok(rows.some(e=>e.message==='Clique em Postar original' && e.status==='attempt'));
+  assert.ok(rows.some(e=>e.message==='Publicação encontrada na Página' && e.status==='confirmed'));
+});
+
+test('publicação seguinte: sem a pergunta, com o aviso do WhatsApp segurando o post, que é fechado',async t=>{
+  const {run,steps,report}=publishFlow(t,['modal','modal','done'],{dismiss:['Adicione um botão do WhatsApp']});
+  assert.equal(await run(),'publication');
+  assert.ok(!steps.includes('Postar original'));
+  assert.ok(steps.includes('fechar Adicione um botão do WhatsApp'));
+  assert.ok(report.serialize().some(e=>e.message==='Aviso fechado: Adicione um botão do WhatsApp' && e.status==='dismissed'));
+});
+
+test('envio sem conclusão ou post que não aparece na Página não contam como publicação',async t=>{
+  for (const [states,opts,diagnostic] of [[[],{},true],[['done'],{posted:false},false]]) {
+    const {run,report,steps}=publishFlow(t,states,opts);
+    await assert.rejects(run(),/Nenhuma pesquisa ou publicação confirmada/);
+    const rows=report.serialize();
+    assert.ok(rows.some(e=>e.message==='Clique em Publicar'));
+    assert.ok(!rows.some(e=>e.status==='confirmed' && /Publicação/.test(e.message)));
+    assert.equal(rows.some(e=>e.status==='diagnostic' && /^Conclusão da publicação não apareceu/.test(e.message)),diagnostic);
+    assert.equal(steps.at(-1)==='abrir Página',!diagnostic);
+  }
 });

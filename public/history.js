@@ -56,7 +56,7 @@ const labels = {
   failed_recovery: 'Falha recuperável',
   error: 'Falha', confirmed: 'Confirmação do Facebook', unverified: 'Sem confirmação',
   attempt: 'Tentativa', loaded: 'Página carregada', redirected: 'Redirecionamento',
-  diagnostic: 'Diagnóstico'
+  diagnostic: 'Diagnóstico', dismissed: 'Aviso fechado'
 };
 
 export function showHistory(id, { plans, api, esc, fmtDT, phases, icons }) {
