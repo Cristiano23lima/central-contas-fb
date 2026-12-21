@@ -1,6 +1,6 @@
 import { encryptSecret, decryptSecret } from './crypto.js';
 import { legacyPageName, pageId, pageLink, sameName } from '../agent/routines/create-page.mjs';
-import { getCategoryLabel, getPostTemplates } from '../agent/content.mjs';
+import { getCategoryLabel, getCategoryLabels, getPostTemplates } from '../agent/content.mjs';
 
 const pagePhase = phase => phase === 'create_page' || phase === 'warm_page';
 const pageStep = 'Verificando Página';
@@ -326,6 +326,7 @@ function planPayload(plan) {
       repair_page: plan.repair_page === true,
       page_reserved: plan.page_reserved === true,
       page_category_label: getCategoryLabel(category, language),
+      page_category_labels: getCategoryLabels(category),
       page_posts: plan.phase === 'warm_page' ? getPostTemplates(language,category) : undefined
     } : {}),
     ...(plan.phase === 'create_bm' ? { bm_attempted: plan.bm_attempted === true } : {}),

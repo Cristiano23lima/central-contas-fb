@@ -39,16 +39,36 @@ export async function press(page, el) {
   await el.evaluate(node => { node.scrollIntoView({ block: 'center' }); node.click(); });
 }
 
-// Substituir seleciona todo o conteúdo do campo ou do editor, inclusive um
-// rascunho com vários parágrafos, e o texto novo entra no lugar.
+// Substituir: um campo comum é selecionado com select(). O editor de post do
+// Facebook ignora selectAll e a seleção do documento seguida de delete
+// (testado no Dolphin, 20/12/2026). Com a aba desenhando, ele é limpo por
+// Ctrl+A e Backspace; sem desenho, a seleção do documento só vale depois de
+// uma pausa, e o texto entra no lugar dela.
 export async function write(page, el, text, { replace = false } = {}) {
   const rendering = await ensureRendering(page);
-  if (replace) {
-    await el.evaluate(node => {
+  const kind = replace ? await el.evaluate(node => {
+    node.focus();
+    if (typeof node.select !== 'function') return 'editor';
+    node.select();
+    return 'field';
+  }) : null;
+  if (kind === 'editor' && !rendering) {
+    return el.evaluate(async (node, value) => {
       node.focus();
-      if (typeof node.select === 'function') node.select();
-      else document.execCommand('selectAll');
-    });
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      await new Promise(resolve => setTimeout(resolve, 150));
+      document.execCommand('insertText', false, value);
+    }, text);
+  }
+  if (kind === 'editor') {
+    await page.keyboard.down('Control');
+    await page.keyboard.press('KeyA');
+    await page.keyboard.up('Control');
+    await page.keyboard.press('Backspace');
   }
   if (rendering) return el.type(text);
   await el.evaluate((node, value) => {
@@ -67,6 +87,15 @@ export async function enter(page, el) {
   });
 }
 const clean = text => typeof text === 'string' ? text.normalize('NFC').trim().replace(/\s+/g, ' ') : '';
+
+// As opções de categoria aparecem no idioma da tela do Facebook (atributo lang
+// da página), que pode ser outro que o das publicações: a FB-001 tem a tela
+// em português e o público em inglês. Categoria livre ou idioma sem tradução
+// usa o rótulo enviado pela Central.
+export function categoryLabel(plan, screen) {
+  const lang = String(screen || '').slice(0, 2).toLowerCase();
+  return clean(plan.page_category_labels?.[lang]) || clean(plan.page_category_label || plan.page_category);
+}
 export const sameName = (a,b) => !!clean(a) && clean(a).toLowerCase() === clean(b).toLowerCase();
 
 // Cadastros antigos guardavam apenas o nome neste campo. Ele só serve para
@@ -399,7 +428,8 @@ export default async function createPage(page, plan, report, authorize) {
     }
     await checkCreationGate(page);
     if (!loaded) throw Error('Formulário de criação indisponível. Confira o destino no Dolphin.');
-    const submit = await fillForm(page,name,category);
+    const screen = await Promise.resolve().then(() => page.evaluate(() => document.documentElement.lang)).catch(() => '');
+    const submit = await fillForm(page,name,categoryLabel(plan,screen));
     await authorize('reserve', {name});
     report.push('Envio do formulário de criação de Página solicitado.', 'attempt');
     await press(page,submit);

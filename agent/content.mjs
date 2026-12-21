@@ -435,3 +435,11 @@ export function getCategoryLabel(categoryKey, lang) {
   if (!cat) return categoryKey;
   return cat[lang] || cat.en;
 }
+
+// A criação de Página digita a categoria no idioma da tela do Facebook, que
+// pode ser outro que o idioma das publicações da conta. Categoria livre, fora
+// da lista, não tem tradução.
+export function getCategoryLabels(categoryKey) {
+  const cat = PAGE_CATEGORIES.find(c => c.key === categoryKey);
+  return cat ? Object.fromEntries(Object.keys(LANGUAGES).map(lang => [lang, cat[lang] || cat.en])) : undefined;
+}

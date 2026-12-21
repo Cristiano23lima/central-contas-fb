@@ -7,7 +7,8 @@ import { createReport } from '../agent/history.mjs';
 import { inspectDocument } from '../agent/navigation.mjs';
 import createBM, { businessId } from '../agent/routines/create-bm.mjs';
 import warmPage, { pageControl, pagePosts, publishState, visibleControls } from '../agent/routines/warm-page.mjs';
-import { enter, ensureRendering, pageLink, pageRenders, press, write } from '../agent/routines/create-page.mjs';
+import { categoryLabel, enter, ensureRendering, pageLink, pageRenders, press, write } from '../agent/routines/create-page.mjs';
+import { getCategoryLabels } from '../agent/content.mjs';
 
 async function setup(t, codes = ['FB-001']) {
   const {api,sql,env} = fixture();
@@ -684,8 +685,9 @@ test('rascunho no editor é substituído e anotado. O diagnóstico traz o motivo
   let current=pageUrl;
   const typed=[];
   const editorHandle={click:async()=>{},type:async text=>typed.push(text),
-    evaluate:async fn=>String(fn).includes('innerText')?true:undefined};
+    evaluate:async fn=>String(fn).includes('innerText')?true:String(fn).includes('select')?'editor':undefined};
   const page={url:()=>current,
+    keyboard:{down:async k=>typed.push('segura '+k),press:async k=>typed.push(k),up:async k=>typed.push('solta '+k)},
     async goto(url){current=url;return {status:()=>200,request:()=>({redirectChain:()=>[]}),url:()=>current};},
     async evaluate(fn,action){
       if(fn===pageRenders) return true;
@@ -708,6 +710,102 @@ test('rascunho no editor é substituído e anotado. O diagnóstico traz o motivo
     {managed:true,admin:true,id:pageIdFb,name:pageName},async()=>{}),/Nenhuma pesquisa ou publicação/);
   const messages=rows.serialize().map(e=>e.message);
   assert.ok(messages.includes('O editor já tinha um rascunho. Ele foi substituído pelo texto do aquecimento.'));
-  assert.deepEqual(typed,['Bom dia, Canadá!']);
+  assert.deepEqual(typed,['segura Control','KeyA','solta Control','Backspace','Bom dia, Canadá!']);
   assert.ok(messages.includes('Botão Publicar não apareceu (motivo: botão Postar ausente ou repetido). Na tela: endereço /post/create · janela: rótulo [Criar post]'));
+});
+
+// Conferido no Dolphin (FB-001, 20/12/2026): a pesquisa da Página abre
+// /profile/<id>/search/?q=<termo>; o editor de post só é limpo por Ctrl+A e
+// Backspace, ou pela seleção do documento depois de uma pausa; a tela do
+// Facebook está em português e o público da conta em inglês.
+test('pesquisa da Página: a tela de resultados com o termo no endereço confirma a pesquisa, mesmo sem resultados',t=>{
+  const heads=[node('Resultados da pesquisa'),node('Filtros'),node('Não encontramos nenhum resultado')];
+  const main={querySelectorAll:()=>[]};
+  const banner={querySelectorAll:s=>s==='a[href]'?[node('Seu perfil',{href:pageUrl})]:[]};
+  globalThis.location=new URL('https://www.facebook.com/profile/'+pageIdFb+'/search/?q=Lojas%20online');
+  globalThis.document={querySelector:s=>s.startsWith('main')?main:banner,
+    querySelectorAll:s=>s==='h1,h2,h3,[role="heading"]'?heads:[]};
+  t.after(()=>{delete globalThis.location;delete globalThis.document;});
+  assert.equal(pageControl('results',pageIdFb,pageName,'Lojas online'),true);
+  assert.equal(pageControl('?results',pageIdFb,pageName,'Lojas online'),'ok');
+  assert.equal(pageControl('?results',pageIdFb,pageName,'Outro termo'),'pesquisa com outro termo');
+  // Fora da pesquisa, a mesma tela não libera nenhum outro controle.
+  assert.equal(pageControl('?post',pageIdFb,pageName),'endereço /profile/'+pageIdFb+'/search/');
+  heads.length=0;
+  assert.equal(pageControl('?results',pageIdFb,pageName,'Lojas online'),'título dos resultados ausente');
+  heads.push(node('Resultados da pesquisa'));
+  globalThis.location=new URL('https://www.facebook.com/profile/987654321/search/?q=Lojas%20online');
+  assert.equal(pageControl('?results',pageIdFb,pageName,'Lojas online'),'endereço /profile/987654321/search/');
+  // Outro perfil ativo na barra superior continua bloqueando.
+  globalThis.location=new URL('https://www.facebook.com/profile/'+pageIdFb+'/search/?q=Lojas%20online');
+  banner.querySelectorAll=s=>s==='a[href]'?[node('Seu perfil',{href:pageLink('987654321')})]:[];
+  assert.equal(pageControl('?results',pageIdFb,pageName,'Lojas online'),'perfil ativo é outro');
+});
+
+test('rascunho no editor de post: com desenho, Ctrl+A e Backspace antes de digitar. Campo comum usa select()',async()=>{
+  const calls=[];
+  const page={evaluate:async fn=>fn===pageRenders,bringToFront:async()=>{},
+    keyboard:{down:async k=>calls.push('segura '+k),press:async k=>calls.push(k),up:async k=>calls.push('solta '+k)}};
+  const editor={focus(){calls.push('foco');}};
+  const handle=node=>({evaluate:async(fn,...args)=>fn(node,...args),type:async text=>calls.push('digita '+text)});
+  await write(page,handle(editor),'Big things are coming! Stay tuned.',{replace:true});
+  assert.deepEqual(calls,['foco','segura Control','KeyA','solta Control','Backspace','digita Big things are coming! Stay tuned.']);
+  calls.length=0;
+  const field={focus(){calls.push('foco');},select(){calls.push('seleciona');}};
+  await write(page,handle(field),'Sarah MacDonald',{replace:true});
+  assert.deepEqual(calls,['foco','seleciona','digita Sarah MacDonald']);
+  calls.length=0;
+  await write(page,handle(editor),'Texto novo');
+  assert.deepEqual(calls,['digita Texto novo']);
+});
+
+test('rascunho no editor de post sem desenho: seleciona o conteúdo, espera o editor e insere no lugar',async t=>{
+  t.mock.method(globalThis,'setTimeout',fn=>{fn();return 0;});
+  const steps=[];
+  const editor={text:'Rascunho antigo',focus(){steps.push('foco');}};
+  let selected=null;
+  globalThis.document={
+    createRange:()=>({selectNodeContents(n){this.node=n;}}),
+    execCommand:(cmd,ui,value)=>{
+      if(cmd!=='insertText') throw Error('comando inesperado '+cmd);
+      editor.text=selected===editor?value:editor.text+value;
+      steps.push('insere');
+      return true;
+    }
+  };
+  globalThis.getSelection=()=>({removeAllRanges(){selected=null;},addRange(r){selected=r.node;steps.push('seleciona conteúdo');}});
+  t.after(()=>{delete globalThis.document;delete globalThis.getSelection;});
+  const page={evaluate:async()=>false};
+  const handle={evaluate:async(fn,...args)=>fn(editor,...args),type:async()=>{throw Error('não deve haver digitação real');}};
+  await write(page,handle,'Big things are coming! Stay tuned.',{replace:true});
+  assert.equal(editor.text,'Big things are coming! Stay tuned.');
+  assert.deepEqual(steps,['foco','foco','seleciona conteúdo','insere']);
+});
+
+test('categoria da Página no idioma da tela do Facebook. Categoria livre fica como está',()=>{
+  const labels=getCategoryLabels('shopping');
+  assert.equal(labels.pt,'Compras e varejo');
+  assert.equal(labels.en,'Shopping & retail');
+  assert.equal(getCategoryLabels('Lojas online'),undefined);
+  const plan={page_category:'shopping',page_category_label:'Shopping & retail',page_category_labels:labels};
+  assert.equal(categoryLabel(plan,'pt'),'Compras e varejo');
+  assert.equal(categoryLabel(plan,'pt-BR'),'Compras e varejo');
+  assert.equal(categoryLabel(plan,'en'),'Shopping & retail');
+  assert.equal(categoryLabel(plan,'de'),'Shopping & retail');
+  assert.equal(categoryLabel(plan,''),'Shopping & retail');
+  assert.equal(categoryLabel({page_category:'Lojas online',page_category_label:'Lojas online'},'pt'),'Lojas online');
+  // Plano de Central antiga, sem os rótulos: segue o rótulo enviado.
+  assert.equal(categoryLabel({page_category:'shopping',page_category_label:'Shopping & retail'},'pt'),'Shopping & retail');
+});
+
+test('Central envia ao agente os rótulos da categoria em todos os idiomas e as publicações no idioma da conta',async t=>{
+  const {api,sql,agent}=await setup(t);
+  sql.prepare("UPDATE accounts SET language='en', page_category='shopping', page_name='Élodie Tremblay' WHERE id=1").run();
+  await api('warmup/plans',{account_id:1});
+  sql.prepare("UPDATE warmup_plans SET status='running',phase='warm_page',day_current=6,started_at=1,page_category='shopping' WHERE id=1").run();
+  const plan=(await agent('next')).plans[0];
+  assert.equal(plan.page_category_label,'Shopping & retail');
+  assert.equal(plan.page_category_labels.pt,'Compras e varejo');
+  assert.ok(plan.page_posts.length>0);
+  assert.ok(plan.page_posts.every(text=>/^[\x20-\x7E’]+$/.test(text)),'publicações em inglês');
 });

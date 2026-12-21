@@ -38,14 +38,18 @@ export function pageControl(action, id, name, text, selfId) {
   // obrigada a confirmar a Página como perfil ativo.
   const route = facebook(location.href);
   const composing = !!route && /^\/post\/create\/?$/.test(route.pathname) && ['editor','publish','original','dismiss'].includes(action);
+  // A pesquisa interna abre /profile/<id>/search/?q=<termo>, com o ID da
+  // Página no endereço (conferido no Dolphin em 20/12/2026). Ali só vale
+  // conferir os resultados.
+  const searching = !!route && action === 'results' && route.pathname.replace(/\/$/,'') === '/profile/' + id + '/search';
   if (!/^[1-9]\d{4,19}$/.test(id) || !norm(name)) return no('dados da Página inválidos');
-  if (!composing && !target(location.href)) return no('endereço ' + (route ? route.pathname : 'fora do Facebook'));
+  if (!composing && !searching && !target(location.href)) return no('endereço ' + (route ? route.pathname : 'fora do Facebook'));
   const main = document.querySelector('main,[role="main"]');
   const banner = document.querySelector('[role="banner"]') || document.querySelector('header');
   if (!banner) return no('barra superior ausente');
   if (!composing && !main) return no('área principal ausente');
   const named = el => label(el) === norm(name);
-  if (!composing) {
+  if (!composing && !searching) {
     const titles = proof(main,'h1,[role="heading"][aria-level="1"]');
     if (!titles.some(named)) {
       if (titles.length || !proof(main,'button,[role="button"]').some(named)) return no('título da Página ausente');
@@ -74,6 +78,14 @@ export function pageControl(action, id, name, text, selfId) {
   }
   if (action === 'identify') return 'direct';
   if (action === 'actor') return true;
+  if (searching) {
+    // Sem resultados também conta: a pesquisa foi feita na Página certa.
+    const terms = route.searchParams.getAll('q');
+    if (terms.length !== 1 || norm(terms[0]) !== norm(text)) return no('pesquisa com outro termo');
+    const done = proof(document,'h1,h2,h3,[role="heading"]').some(el =>
+      /^(resultados da pesquisa|search results|resultados de (la )?búsqueda|résultats de (la )?recherche|risultati della ricerca)$/.test(label(el)));
+    return explain ? (done ? 'ok' : 'título dos resultados ausente') : done;
+  }
   const dialogs = select(document,'[role="dialog"],[role="alertdialog"]');
   const searchPage = /^(pesquisar nesta página|search this page|buscar en esta página|rechercher sur cette page|cerca in questa pagina)$/;
   if (action === 'post' || action === 'search') {
