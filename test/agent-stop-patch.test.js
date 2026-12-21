@@ -289,6 +289,34 @@ test('um único SSH para conferir, esperar e enviar, sem reiniciar se já aplica
   }
 });
 
+test('conexão que cai antes da conferência é refeita, e depois do envio nunca se repete sozinha',async t=>{
+  t.mock.method(console,'log',()=>{});
+  const pairs=changed=>['AGENT','individual',hash(individual),hash(individual),hash(navigation),hash(navigation),hash(changed?oldBrowse:browse),hash(browse),...patchFiles.slice(3).flatMap(path=>[hash(path),hash(path)]),pageHash,pageHash].join(' ')+'\n';
+  const update=async(...ends)=>{
+    let connections=0;
+    const connect=()=>{
+      const {status,line}=ends[connections++];
+      const ssh=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough()});
+      const close=()=>{ssh.stdout.end();ssh.stdout.on('end',()=>ssh.emit('close',status));};
+      if(line){
+        ssh.stdin.once('data',()=>ssh.stdout.write(line));
+        ssh.stdin.on('end',close).resume();
+      }else setImmediate(close);
+      return ssh;
+    };
+    const error=await deployStop({base,fixed,released,sshArgs:[],checkRemote:'check',stage:'stage',install:'install',waitUntilFree:async()=>{}},connect,1).then(()=>null,err=>err.message);
+    return [connections,error];
+  };
+  const dropped={status:255};
+  assert.deepEqual(await update(dropped,dropped,{status:0,line:pairs(false)}),[3,null]);
+  const [tries,gaveUp]=await update(dropped,dropped,dropped,dropped);
+  assert.deepEqual([tries,/Nenhum arquivo do agente foi alterado/.test(gaveUp)],[4,true]);
+  const [checked,refused]=await update({status:1});
+  assert.deepEqual([checked,/Nenhum arquivo do agente foi alterado/.test(refused)],[1,true]);
+  const [sent,unknown]=await update({status:255,line:pairs(true)});
+  assert.deepEqual([sent,/Confira o serviço antes de tentar novamente/.test(unknown)],[1,true]);
+});
+
 test('agente individual 468ed8536a16 migra sem importar nem sobrescrever a rotina antiga e permite restauração',t=>{
   const cwd=mkdtempSync(join(tmpdir(),'central-page-'));
   const stage=join(cwd,'new');

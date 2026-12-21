@@ -137,7 +137,19 @@ try {
 }`;
 }
 
-export async function deployStop({sshArgs, checkRemote, stage, install, base, fixed, released = fixed, waitUntilFree}, connect = spawn) {
+// A VPS derruba a conexão quando a senha demora ou quando há muitos robôs
+// tentando entrar. Antes da conferência nada foi alterado, então vale repetir.
+export async function deployStop(options, connect = spawn, wait = 3000) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await deployOnce(options, connect); } catch (err) {
+      if (!err.dropped || attempt === 4) throw err;
+      console.log(`A conexão com a VPS caiu. Digite a senha de novo quando ela for pedida (tentativa ${attempt + 1} de 4).`);
+      await new Promise(resolve => setTimeout(resolve, wait));
+    }
+  }
+}
+
+async function deployOnce({sshArgs, checkRemote, stage, install, base, fixed, released = fixed, waitUntilFree}, connect) {
   const program = patchProgram(base,fixed,released);
   const paths = patchFiles.join(' ');
   const validate = checkRemote + `\nfor f in ${paths}; do test -f "$f" && test ! -L "$f" || exit 1; done
@@ -204,8 +216,10 @@ ${install}
     }
     const [status] = await closed;
     if (status !== 0 || !verified || (sent && !updated)) {
-      throw Error(sent ? 'A VPS não confirmou a instalação. Confira o serviço antes de tentar novamente.' :
+      const err = Error(sent ? 'A VPS não confirmou a instalação. Confira o serviço antes de tentar novamente.' :
         'A verificação na VPS não foi concluída. Nenhum arquivo do agente foi alterado.');
+      err.dropped = status === 255 && !verified;
+      throw err;
     }
     if (!sent) console.log('Agente já atualizado. Nenhum reinício necessário.');
   } finally {

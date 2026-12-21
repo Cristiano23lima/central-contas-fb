@@ -2,6 +2,7 @@
 // Rode no terminal, para digitar a chave do AdsPower e a senha da VPS:
 //   node scripts/adspower-vps.mjs              instala, ou troca a chave
 //   node scripts/adspower-vps.mjs --conferir   só confere, sem alterar nada
+//   node scripts/adspower-vps.mjs --agente     só atualiza o agente
 // Pode ser repetido: o que já está pronto não é refeito. O Dolphin não é tocado.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -205,7 +206,14 @@ async function readKey(accounts) {
   throw new Error('Chave não aceita. Nada foi alterado na VPS.');
 }
 
+// A VPS espera a senha por 2 minutos. Só abra a conexão com alguém na tela.
+async function updateAgent(step = '') {
+  await askKey(`${step}Agora o agente. Aperte Enter e digite a senha da VPS quando ela for pedida.`);
+  process.exitCode = spawnSync(process.execPath, ['scripts/deploy-history.mjs', '--agent-stop'], { cwd: root, stdio: 'inherit' }).status ?? 1;
+}
+
 async function main() {
+  if (process.argv.includes('--agente')) return updateAgent();
   const onlyCheck = process.argv.includes('--conferir');
   const accounts = migratedAccounts();
   console.log(`Contas ligadas ao AdsPower na Central: ${accounts.map(a => a.code).join(', ') || 'nenhuma'}\n`);
@@ -233,8 +241,8 @@ async function main() {
   }
   console.log('Portas do AdsPower fechadas para a internet.');
   if (onlyCheck || facts.agente === 'novo') return console.log('\nPronto.');
-  console.log('\n3. Agora o agente. Digite a senha da VPS mais uma vez quando ela for pedida.');
-  process.exitCode = spawnSync(process.execPath, ['scripts/deploy-history.mjs', '--agent-stop'], { cwd: root, stdio: 'inherit' }).status ?? 1;
+  console.log('');
+  await updateAgent('3. ');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
