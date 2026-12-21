@@ -321,6 +321,12 @@ export default async function createPage(page, plan, report, authorize) {
   if (legacy && !sameName(legacy,name)) throw Error('O nome em Página vinculada diverge do plano. Confira o nome exato e o ID antes de retomar.');
   let id = await findManaged(page,report,name,legacy ? null : binding);
   if (legacy && !id) throw Error('O nome em Página vinculada não foi encontrado nas Páginas gerenciadas. Confira o ID no Dolphin. Nenhuma criação foi solicitada.');
+  // Mesmo nome não prova que a Página é deste plano. Sem vínculo do operador
+  // e sem reserva de criação deste plano, ela já existia no perfil.
+  if (id && !binding && plan.page_reserved !== true) {
+    throw Error('Este perfil já administra uma Página chamada “' + name + '” (ID ' + id + '), que não foi criada por este plano. ' +
+      'Nenhuma Página foi adotada nem criada. Para criar uma Página nova, use outro nome no plano. Para usar a existente, vincule o ID em Contas → Página vinculada.');
+  }
   const repair = plan.phase === 'warm_page' && plan.repair_page === true;
   if (!id && (plan.phase === 'create_page' || repair) && plan.sessions_today === 0 && !binding) {
     if (repair) report.push('Recuperando a criação interrompida no campo de nome. O dia do plano será preservado.');

@@ -206,7 +206,8 @@ test('criação incerta bloqueia um segundo envio inclusive após retomada. Pág
 });
 
 test('HTTP 200 com leitura lenta consulta a lista uma vez mais sem recriar a Página',async t=>{
-  const {stage}=await setup(t);
+  const {stage,sql}=await setup(t);
+  sql.prepare('UPDATE accounts SET page=?').run(url);
   const page=browser({reads:['loading']});
   const {saved,events,error}=await stage(page);
   assert.equal(error,null);
@@ -215,6 +216,43 @@ test('HTTP 200 com leitura lenta consulta a lista uma vez mais sem recriar a Pá
   assert.equal(page.calls.filter(x=>x.includes('category=your_pages')).length,2);
   assert.equal(page.calls.includes('submit'),false);
   assert.equal(events.filter(e=>e.status==='failed_recovery').length,1);
+});
+
+test('dia 5 não adota Página que o perfil já tinha com o mesmo nome. Sem vínculo nem reserva, nada é criado',async t=>{
+  const {stage,sql}=await setup(t);
+  const page=browser();
+  const {saved,error,plan}=await stage(page);
+  assert.equal(plan.page_reserved,false);
+  assert.match(error,/já administra uma Página chamada “Loja Teste” \(ID 100064422337771\), que não foi criada por este plano/);
+  assert.equal(saved.status,'failed');
+  assert.equal(saved.page_url,null);
+  assert.equal(saved.sessions_today,0);
+  assert.equal(saved.day_current,5);
+  assert.ok(!page.calls.includes('submit'));
+  assert.ok(!page.calls.includes(url));
+  assert.equal(sql.prepare("SELECT count(*) n FROM settings WHERE key LIKE 'warmup_page_submit_%'").get().n,0);
+});
+
+test('Central recusa confirmar Página pré-existente mesmo vinda de um agente antigo. Vínculo do operador ou reserva do plano liberam',async t=>{
+  for (const allow of [null,'link','reserve']) {
+    const {agent,sql}=await setup(t);
+    if (allow==='link') sql.prepare('UPDATE accounts SET page=?').run(url);
+    if (allow==='reserve') sql.prepare("INSERT INTO settings(key,value,updated_at) VALUES('warmup_page_submit_1','1',1)").run();
+    await agent('update',{plan_id:1,current_step:'Verificando Página'});
+    const verify=()=>agent('page',{plan_id:1,day:5,profile:'71',phase:'create_page',session:0,proof,action:'verify'});
+    if (!allow) {
+      await assert.rejects(verify(),{status:409,message:/já existia no perfil e não foi criada por este plano/});
+      assert.equal(sql.prepare('SELECT page FROM accounts').get().page,null);
+      continue;
+    }
+    assert.equal((await verify()).verified,true);
+    assert.equal(sql.prepare('SELECT page FROM accounts').get().page,url);
+  }
+  // A reserva de outro plano da mesma conta não serve como prova.
+  const {agent,sql}=await setup(t);
+  sql.prepare("INSERT INTO settings(key,value,updated_at) VALUES('warmup_page_submit_1','99',1)").run();
+  await agent('update',{plan_id:1,current_step:'Verificando Página'});
+  await assert.rejects(agent('page',{plan_id:1,day:5,profile:'71',phase:'create_page',session:0,proof,action:'verify'}),{status:409});
 });
 
 test('dia 6 com HTTP 200 e tela vazia aguarda o conteúdo na aba antes de ler a lista e validar o ID',async t=>{
@@ -238,7 +276,8 @@ test('dia 6 com HTTP 200 e tela vazia aguarda o conteúdo na aba antes de ler a 
 });
 
 test('segunda abertura recupera lista que permaneceu vazia na primeira tentativa, sem duplicar a sessão',async t=>{
-  const {stage}=await setup(t,'warm_page');
+  const {stage,sql}=await setup(t,'warm_page');
+  sql.prepare('UPDATE accounts SET page=?').run(url);
   const page=browser({documents:[{ready:false},{ready:false},{ready:true}]});
   const {events,saved,error}=await stage(page);
   assert.equal(error,null);
@@ -418,7 +457,8 @@ test('dia 6 com um clique antigo ou falta de evidência não cria automaticament
 test('ausência de administrador ou perfil ativo errado bloqueia buscas e post',async t=>{
   for (const [params,reason] of [[{noAdmin:true},/controles de administração/],[{actor:false},/confirmar o perfil ativo/],
     [{actor:'conflict'},/perfil ativo não corresponde/]]) {
-    const {stage}=await setup(t,'warm_page');
+    const {stage,sql}=await setup(t,'warm_page');
+    sql.prepare('UPDATE accounts SET page=?').run(url);
     const page=browser(params);
     const {saved,error}=await stage(page);
     assert.match(error,reason);
@@ -431,7 +471,8 @@ test('ausência de administrador ou perfil ativo errado bloqueia buscas e post',
 
 test('uma busca inconclusiva permite publicação confirmada na Página. Zero atividades não consome sessão',async t=>{
   for(const post of [true,false]) {
-    const {stage}=await setup(t,'warm_page');
+    const {stage,sql}=await setup(t,'warm_page');
+    sql.prepare('UPDATE accounts SET page=?').run(url);
     const page=browser({noResult:true,post});
     const {saved,plan}=await stage(page);
     assert.equal(saved.sessions_today,post?1:0);
@@ -635,6 +676,7 @@ test('autor homônimo com outro ID, caixa genérica e perfil pessoal não autori
 
 test('bloqueia outra execução da mesma Página e revalida o plano antes de publicar',async t=>{
   const {agent,api,next,sql}=await setup(t,'warm_page');
+  sql.prepare('UPDATE accounts SET page=?').run(url);
   const start={plan_id:1,current_step:'Iniciando perfil',status:'running'};
   await agent('update',start);
   assert.equal(await next(),null);

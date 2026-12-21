@@ -323,6 +323,7 @@ function planPayload(plan) {
     ...(pagePhase(plan.phase) ? {
       page_check: 1,
       repair_page: plan.repair_page === true,
+      page_reserved: plan.page_reserved === true,
       page_category_label: getCategoryLabel(category, language),
       page_posts: plan.phase === 'warm_page' ? getPostTemplates(language,category) : undefined
     } : {}),
@@ -342,6 +343,13 @@ async function canRepairPage(env, plan) {
         AND activities NOT LIKE '%Página criada:%' AND activities NOT LIKE '%Limite atingido%' THEN 1 ELSE 0 END) AS before_submit
     FROM warmup_sessions WHERE plan_id=? AND phase='create_page'`).bind(plan.id).first();
   return row.attempts > 0 && row.attempts === row.before_submit;
+}
+
+// A reserva é gravada antes do clique em criar. Sem ela, uma Página com o mesmo
+// nome já existia no perfil e só pode ser usada se o operador vinculou o ID.
+async function reservedBy(env, accountId, planId) {
+  return !!await env.DB.prepare('SELECT 1 FROM settings WHERE key=? AND value=?')
+    .bind('warmup_page_submit_' + accountId, String(planId)).first();
 }
 
 async function agentNext(env, url, supportsPages) {
@@ -383,6 +391,7 @@ async function agentNext(env, url, supportsPages) {
     }
 
     if (plan.phase === 'warm_page') plan.repair_page = await canRepairPage(env,plan);
+    if (pagePhase(plan.phase)) plan.page_reserved = await reservedBy(env,plan.account_id,plan.id);
     plans.push(planPayload(plan));
   }
 
@@ -459,6 +468,9 @@ async function agentPage(request, env) {
     return json({reserved:true});
   }
   if (body.action !== 'verify' || !matchesProof(p,body.proof)) throw new HttpError(409,'Identidade da Página não confirmada.');
+  if (!p.binding?.trim() && !await reservedBy(env,p.account_id,p.id)) {
+    throw new HttpError(409,`A Página “${body.proof.name}” (ID ${body.proof.id}) já existia no perfil e não foi criada por este plano. Use outro nome ou vincule o ID em Contas.`);
+  }
   const link = pageLink(body.proof.id);
   const [saved, verified] = await env.DB.batch([
     env.DB.prepare(`UPDATE accounts SET page=?,updated_at=? WHERE id=? AND ${guard}`).bind(link,Date.now(),p.account_id,...guardArgs(p.binding)),

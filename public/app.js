@@ -1162,7 +1162,8 @@ function renderWarmModal() {
     <label class="fld">Idioma<select class="in" data-wf="language">${Object.entries(LANG_OPTIONS).map(([k, v]) => opt(k, v, m.language)).join('')}</select></label>
     <span class="grp-h">Dados da página e BM</span>
     <label class="fld">Nome da página<input class="in" data-wf="page_name" value="${esc(m.page_name)}" placeholder="Ex.: My Store, Ristorante Roma"></label>
-    <p class="full muted">Use o nome exato da Página. Se ela já existe, informe o ID em Contas → Página vinculada. A etapa só avança após conferir o acesso no Dolphin.</p>
+    <p class="full muted">O agente cria uma Página nova com este nome. Ele não usa uma Página que o perfil já tinha, a não ser que o ID dela esteja em Contas → Página vinculada. Se o perfil já administra uma Página com este nome, a etapa para e pede outro nome.</p>
+    ${a?.page?.trim() ? `<p class="full note-box">Esta conta já tem Página vinculada: <code>${esc(a.page)}</code>. O aquecimento vai usar essa Página e não vai criar outra. Para criar uma Página nova, apague o campo Página vinculada em Contas antes de iniciar.</p>` : ''}
     <label class="fld">Categoria<select class="in" data-wf="page_category"><option value="">Selecione...</option>${FB_CATEGORIES.map(c => opt(c.key, c.label, m.page_category)).join('')}</select></label>
     <label class="fld">Nome do BM<input class="in" data-wf="bm_name" value="${esc(m.bm_name)}" placeholder="Ex.: Agency XYZ"></label>
     <div class="full" style="background:var(--bg);border-radius:8px;padding:12px;font-size:13px;color:var(--muted)">
