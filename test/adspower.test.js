@@ -2,10 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import worker from '../src/index.js';
 import { fixture } from './helpers/operations-db.js';
 import { createReport } from '../agent/history.mjs';
-import { adsPowerApi, browserProfile, closeBrowserProfile, finishSession, openBrowserProfile } from '../agent/warm.mjs';
+import { adsPowerApi, adsPowerRequest, browserProfile, closeBrowserProfile, finishSession, openBrowserProfile } from '../agent/warm.mjs';
 
 const adsPlan = { id: 1, code: 'FB-020', browser_provider: 'adspower', browser_profile_id: 'k1a2b3c', dolphin_profile_id: null };
 const dolphinPlan = { id: 2, code: 'FB-001', dolphin_profile_id: '71' };
@@ -13,6 +16,7 @@ const never = name => async () => { throw Error(name + ' não deve ser chamado')
 const proxy = { type: 'socks5', host: 'proxy.exemplo.ca', port: 1080, login: 'usuario-proxy', password: 'SENHA-PROXY' };
 const saved = { proxy_soft: 'other', proxy_type: 'socks5', proxy_host: 'proxy.exemplo.ca', proxy_port: '1080', proxy_user: 'usuario-proxy', proxy_password: 'SENHA-PROXY' };
 const list = '/api/v2/browser-profile/list', update = '/api/v1/user/update', start = '/api/v2/browser-profile/start';
+const download = '/api/v2/browser-profile/download-kernel';
 const secret = /proxy\.exemplo|usuario-proxy|SENHA-PROXY/;
 
 // Um AdsPower em memória, com um perfil só. "view" é o que ele devolve do
@@ -109,6 +113,37 @@ test('proxy não gravado, perfil inexistente e recusas do AdsPower param antes d
   }
 });
 
+test('enquanto o AdsPower baixa ou instala o navegador dele, a abertura espera em vez de falhar', async () => {
+  // As recusas são as do AdsPower 8.11.17.
+  const refusals = ['SunBrowser 143 is not ready,please to download!', 'SunBrowser 143 is updating, waiting for download.',
+    'SunBrowser 143 automatic update failed ', 'SunBrowser 143 is being installed'];
+  const waits = [];
+  const wait = async ms => { waits.push(ms); };
+  const busy = messages => {
+    const fake = fakeAds(saved);
+    return { ...fake, ads: async (path, body) => {
+      const reply = await fake.ads(path, body);
+      if (path === start && messages.length) throw Error('AdsPower recusou o pedido (200): ' + messages.shift());
+      if (path === download) throw Error('AdsPower recusou o pedido (200): Operation failed, please try again.');
+      return reply;
+    } };
+  };
+  const fake = busy([...refusals]);
+  const opened = await openBrowserProfile(adsPlan, never('Dolphin'), fake.ads, wait);
+  assert.equal(opened.opened, true);
+  assert.deepEqual(fake.calls.filter(([path]) => path === download).map(([, body]) => body),
+    refusals.map(() => ({ kernel_type: 'Chrome', kernel_version: '143' })));
+  assert.deepEqual(waits, refusals.map(() => 15000));
+  // Outra recusa não é repetida, e a espera tem fim.
+  waits.length = 0;
+  const other = busy(['Profile does not exist']);
+  await assert.rejects(openBrowserProfile(adsPlan, never('Dolphin'), other.ads, wait), /Profile does not exist/);
+  assert.deepEqual([other.paths(), waits.length], [[list, start], 0]);
+  const stuck = busy(Array(100).fill(refusals[1]));
+  await assert.rejects(openBrowserProfile(adsPlan, never('Dolphin'), stuck.ads, wait), /não terminou de baixar o navegador dele \(versão 143\) em 10 minutos/);
+  assert.equal(waits.reduce((sum, ms) => sum + ms, 0), 585000);
+});
+
 test('sem a indicação do AdsPower, inclusive vinda de uma Central antiga, o perfil é o do Dolphin', async () => {
   const calls = [];
   const local = async (method, path) => {
@@ -179,15 +214,69 @@ test('API local do AdsPower: chave no cabeçalho, recusa explicada e um segundo 
   await adsPowerApi('/api/v2/browser-profile/stop', { profile_id: 'k1a2b3c' });
   assert.equal(requests.at(-1).auth, undefined);
   assert.deepEqual(requests.at(-1).body, { profile_id: 'k1a2b3c' });
-  const closed = createServer();
-  closed.listen(0, '127.0.0.1');
-  await once(closed, 'listening');
-  const port = closed.address().port;
-  closed.close();
-  await once(closed, 'close');
+});
+
+test('AdsPower reiniciando: o pedido espera ele voltar, por até 2 minutos', async t => {
+  const reply = (req, res) => { req.resume(); res.end(JSON.stringify({ code: 0, data: { voltou: true } })); };
+  let server = createServer(reply);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address();
+  server.close();
+  await once(server, 'close');
+  const saved = process.env.ADSPOWER_URL;
+  t.after(() => {
+    server.close();
+    if (saved === undefined) delete process.env.ADSPOWER_URL; else process.env.ADSPOWER_URL = saved;
+  });
   process.env.ADSPOWER_URL = `http://127.0.0.1:${port}`;
-  await assert.rejects(adsPowerApi('/api/v2/browser-profile/stop', { profile_id: 'k1a2b3c' }),
+  const waits = [];
+  await assert.rejects(adsPowerRequest('/api/v2/browser-profile/stop', { profile_id: 'k1a2b3c' }, async ms => { waits.push(ms); }),
     new RegExp(`^Error: AdsPower não respondeu em http://127\\.0\\.0\\.1:${port}\\. Confira se o aplicativo está aberto`));
+  assert.equal(waits.reduce((sum, ms) => sum + ms, 0), 120000);
+  waits.length = 0;
+  const { data } = await adsPowerRequest('/api/v2/browser-profile/start', { profile_id: 'k1a2b3c' }, async ms => {
+    if (waits.push(ms) !== 3) return;
+    server = createServer(reply);
+    server.listen(port, '127.0.0.1');
+    await once(server, 'listening');
+  });
+  assert.deepEqual([data.voltou, waits.length], [true, 3]);
+});
+
+test('a chave vem do arquivo da VPS a cada chamada, e as recusas comuns são explicadas sem o e-mail de quem usa o perfil', async t => {
+  const auth = [];
+  let refusal;
+  const server = createServer((req, res) => {
+    req.resume();
+    auth.push(req.headers.authorization);
+    res.end(JSON.stringify(refusal ? { code: -1, msg: refusal } : { code: 0, data: {} }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const folder = mkdtempSync(join(tmpdir(), 'central-chave-'));
+  const names = ['ADSPOWER_URL', 'ADSPOWER_API_KEY', 'ADSPOWER_KEY_FILE'];
+  const saved = names.map(name => process.env[name]);
+  t.after(() => {
+    server.close();
+    rmSync(folder, { recursive: true });
+    names.forEach((name, i) => { if (saved[i] === undefined) delete process.env[name]; else process.env[name] = saved[i]; });
+  });
+  process.env.ADSPOWER_URL = `http://127.0.0.1:${server.address().port}`;
+  delete process.env.ADSPOWER_API_KEY;
+  const file = process.env.ADSPOWER_KEY_FILE = join(folder, 'chave');
+  const ask = () => adsPowerRequest('/api/v2/browser-profile/start', { profile_id: 'k1a2b3c' });
+  await ask();
+  for (const key of ['primeira-chave', 'segunda/chave+$1=']) {
+    writeFileSync(file, `ADSPOWER_API_KEY='${key}'\n`);
+    await ask();
+  }
+  process.env.ADSPOWER_API_KEY = 'chave-do-ambiente';
+  await ask();
+  assert.deepEqual(auth, [undefined, 'Bearer primeira-chave', 'Bearer segunda/chave+$1=', 'Bearer chave-do-ambiente']);
+  refusal = '[k1a2b3c] is being used by [socio@exemplo.com] and is not allowed to open';
+  await assert.rejects(ask(), { message: 'Perfil aberto em outro computador ou por outra pessoa no AdsPower. Feche lá antes de retomar.' });
+  for (refusal of ['Require api-key', 'API Key mismatch. Please replace it']) await assert.rejects(ask(), /recusou a chave.*adspower-vps\.mjs/);
 });
 
 async function central(t) {

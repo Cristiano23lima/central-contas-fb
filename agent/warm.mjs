@@ -96,24 +96,52 @@ export function browserProfile(plan) {
     : { provider: 'dolphin', id: plan.dolphin_profile_id, name: 'Dolphin' };
 }
 
-async function adsPowerRequest(path, body) {
+// A instalação guarda a chave num arquivo que só o root lê. Lida a cada
+// chamada, uma troca de chave vale sem reiniciar o agente.
+async function adsPowerKey() {
+  if (process.env.ADSPOWER_API_KEY) return process.env.ADSPOWER_API_KEY;
+  const { readFile } = await import('node:fs/promises');
+  const text = await readFile(process.env.ADSPOWER_KEY_FILE || '/etc/adspower/chave', 'utf8').catch(() => '');
+  return text.match(/^ADSPOWER_API_KEY='([^']+)'\r?$/m)?.[1];
+}
+
+// Recusas que o operador resolve, explicadas para ele. A original traz o
+// e-mail de quem está com o perfil aberto.
+function adsPowerRefusal(status, message) {
+  if (/is being used by/i.test(message)) {
+    return 'Perfil aberto em outro computador ou por outra pessoa no AdsPower. Feche lá antes de retomar.';
+  }
+  if (/api.?key/i.test(message)) {
+    return 'O AdsPower da VPS recusou a chave. Se ela foi trocada, rode "node scripts/adspower-vps.mjs" no computador e digite a nova.';
+  }
+  return `AdsPower recusou o pedido (${status}): ${message.slice(0, 200)}`;
+}
+
+export async function adsPowerRequest(path, body, wait = sleep) {
   const address = (process.env.ADSPOWER_URL || 'http://127.0.0.1:50325').replace(/\/+$/, '');
   const headers = { 'Content-Type': 'application/json' };
   // Com a verificação de segurança da API local ligada, toda chamada exige a chave.
-  if (process.env.ADSPOWER_API_KEY) headers.Authorization = `Bearer ${process.env.ADSPOWER_API_KEY}`;
+  const key = await adsPowerKey();
+  if (key) headers.Authorization = `Bearer ${key}`;
   let res;
-  try {
-    res = await fetch(address + path, {
-      method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(180000)
-    });
-  } catch (e) {
-    const reason = e?.name === 'TimeoutError' ? 'não respondeu em 3 minutos' : 'não respondeu';
-    throw new Error(`AdsPower ${reason} em ${address}. Confira se o aplicativo está aberto e conectado na VPS.`, { cause: e });
+  for (let attempt = 1; !res; attempt++) {
+    try {
+      res = await fetch(address + path, {
+        method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(180000)
+      });
+    } catch (e) {
+      // Ao se atualizar, ou quando a VPS liga, o AdsPower recusa conexões por
+      // alguns segundos. O pedido nem chegou a ele, então pode ser repetido.
+      if (e?.cause?.code === 'ECONNREFUSED' && attempt <= 24) {
+        await wait(5000);
+        continue;
+      }
+      const reason = e?.name === 'TimeoutError' ? 'não respondeu em 3 minutos' : 'não respondeu';
+      throw new Error(`AdsPower ${reason} em ${address}. Confira se o aplicativo está aberto e conectado na VPS.`, { cause: e });
+    }
   }
   const data = await res.json().catch(() => null);
-  if (!res.ok || data?.code !== 0) {
-    throw new Error(`AdsPower recusou o pedido (${res.status}): ${String(data?.msg ?? 'sem resposta').slice(0, 200)}`);
-  }
+  if (!res.ok || data?.code !== 0) throw new Error(adsPowerRefusal(res.status, String(data?.msg ?? 'sem resposta')));
   return data;
 }
 
@@ -174,17 +202,33 @@ async function prepareProxy(id, proxy, ads) {
   return true;
 }
 
+// O AdsPower baixa e atualiza o navegador dele sozinho, e enquanto isso recusa
+// a abertura. O perfil está bem: peça o download e espere, sem falhar o plano.
+async function startAdsProfile(id, ads, wait) {
+  // Sem a página de teste do proxy e sem as abas da sessão anterior.
+  const body = { profile_id: id, last_opened_tabs: '0', proxy_detection: '0' };
+  for (let attempt = 1; ; attempt++) {
+    try { return await ads('/api/v2/browser-profile/start', body); } catch (e) {
+      const version = /SunBrowser (\d+) (?:is (?:updating|being installed|not ready)|automatic update failed)/i.exec(e.message)?.[1];
+      if (!version) throw e;
+      if (attempt >= 40) {
+        throw new Error(`O AdsPower não terminou de baixar o navegador dele (versão ${version}) em 10 minutos. Confira a VPS antes de retomar.`, { cause: e });
+      }
+      // Com o download em andamento, este pedido só informa o progresso.
+      await ads('/api/v2/browser-profile/download-kernel', { kernel_type: 'Chrome', kernel_version: version }).catch(() => {});
+      await wait(15000);
+    }
+  }
+}
+
 // "opened" indica um perfil que precisa ser fechado, mesmo se a conexão falhar.
-export async function openBrowserProfile(plan, local = dolphinApi, ads = adsPowerApi) {
+export async function openBrowserProfile(plan, local = dolphinApi, ads = adsPowerApi, wait = sleep) {
   const profile = browserProfile(plan);
   if (!profile.id) throw new Error(`Conta sem perfil no ${profile.name}. Vincule o perfil na Central.`);
   if (profile.provider === 'adspower') {
     const request = withoutProxy(ads, plan.proxy);
     const note = await prepareProxy(profile.id, plan.proxy, request) ? 'Proxy salvo na Central colocado no AdsPower antes da abertura.' : null;
-    // Sem a página de teste do proxy e sem as abas da sessão anterior.
-    const { data } = await request('/api/v2/browser-profile/start', {
-      profile_id: profile.id, last_opened_tabs: '0', proxy_detection: '0'
-    });
+    const { data } = await startAdsProfile(profile.id, request, wait);
     const ws = data?.ws?.puppeteer;
     return { ...profile, opened: true, note, ws: /^wss?:\/\/(127\.0\.0\.1|localhost)[:/]/.test(ws || '') ? ws : null };
   }

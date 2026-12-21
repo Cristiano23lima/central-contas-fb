@@ -302,8 +302,10 @@ export function askKey(question, { stdin, stdout } = process) {
         }
         if (ch === '\r' || ch === '\n') {
           stdin.off('data', read);
-          stdin.setRawMode(false);
+          // Pare de ler antes de sair do modo oculto. Uma leitura pendente
+          // engoliria o começo da senha que o SSH pede em seguida.
           stdin.pause();
+          stdin.setRawMode(false);
           stdout.write('\n');
           return resolve(typed.replace(/\u001b?\[20[01]~/g, '').replace(/^\s*Bearer\s+/i, '').trim());
         }
