@@ -2,3 +2,4 @@ node_modules/
 .wrangler/
 .dev.vars
 CHAVE-DAS-SENHAS-PRODUCAO.txt
+migracao-adspower.json
