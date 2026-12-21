@@ -236,7 +236,7 @@ test('Página: a caixa “No que você está pensando?” abre o editor. Duas ca
   assert.equal(pageControl('search',pageIdFb,pageName),false);
 });
 
-test('Página: autor só com o nome no editor autoriza Publicar uma vez. Nome repetido ou link de outro ID bloqueiam',t=>{
+test('Página: autor só com o nome, mesmo repetido na prévia, autoriza Publicar. Link com o nome e outro ID bloqueia',t=>{
   let clicks=0;
   const publish={...node('Publicar'),click:()=>{clicks++;}};
   const span=node(pageName), wrapper=node(pageName,{children:[span]});
@@ -248,13 +248,59 @@ test('Página: autor só com o nome no editor autoriza Publicar uma vez. Nome re
   assert.equal(send(),true);
   assert.equal(clicks,1);
   everything=[wrapper,span,node(pageName)];
+  assert.equal(send(),true);
+  everything=[node('Público')];
   assert.equal(send(),false);
   everything=[wrapper,span];
-  links=[node(pageName,{href:pageLink('12345678')})];
+  links=[node(pageName,{href:pageUrl}),node(pageName,{href:pageLink('12345678')})];
   assert.equal(send(),false);
   links=[node(pageName,{href:pageUrl})];
   assert.equal(send(),true);
+  assert.equal(clicks,3);
+});
+
+// Janela vista na FB-001: sem título, com prévia do post, “Salvar como
+// rascunho”, “Programar” e “Postar”.
+test('Página: editor de post sem título é reconhecido por “Salvar como rascunho”. Título de outra janela bloqueia',t=>{
+  let clicks=0;
+  const postar={...node('Postar'),click:()=>{clicks++;}};
+  let buttons=[node('Pessoas'),node('Emoji'),node('Público do post Público'),node('Salvar como rascunho'),node('Programar'),postar,
+    node('Curtir'),node('Comentário'),node('Compartilhar')];
+  let headings=[], label=null, editors=[node('')];
+  const dialog={...node('',{}),getAttribute:k=>k==='aria-label'?label:null,
+    querySelectorAll:s=>s.startsWith('h1')?headings:s==='a[href]'?[node('Saiba mais sobre o rotulamento de conteúdo')]:
+      s==='*'?[node(pageName),node(pageName)]:s.startsWith('button')?buttons:editors};
+  facebookPage(t,{buttons:[],dialogs:[dialog]});
+  assert.equal(pageControl('editor',pageIdFb,pageName),editors[0]);
+  editors[0].innerText='Bom dia, Canadá!';
+  assert.equal(pageControl('publish',pageIdFb,pageName,'Bom dia, Canadá!'),true);
+  assert.equal(clicks,1);
+  label='Criar post';
+  assert.equal(pageControl('publish',pageIdFb,pageName,'Bom dia, Canadá!'),true);
+  label='Escrever comentário';
+  assert.equal(pageControl('publish',pageIdFb,pageName,'Bom dia, Canadá!'),false);
+  label=null; headings=[node('Enviar mensagem')];
+  assert.equal(pageControl('publish',pageIdFb,pageName,'Bom dia, Canadá!'),false);
+  headings=[]; buttons=buttons.filter(b=>b.innerText!=='Salvar como rascunho');
+  assert.equal(pageControl('publish',pageIdFb,pageName,'Bom dia, Canadá!'),false);
   assert.equal(clicks,2);
+});
+
+test('Página: sem botão de pesquisa, abre o menu de opções do perfil e escolhe Pesquisar',t=>{
+  const more=node('',{label:'Ver mais opções de configurações de perfil'});
+  const buttons=[node('Editar'),more,node('No que você está pensando?')];
+  facebookPage(t,{buttons});
+  assert.equal(pageControl('search',pageIdFb,pageName),more);
+  const direct=node('Pesquisar nesta Página');
+  buttons.push(direct);
+  assert.equal(pageControl('search',pageIdFb,pageName),direct);
+  buttons.pop();
+  const item=node('Pesquisar');
+  const menu={...node(''),querySelectorAll:()=>[node('Status da conta'),item,node('Arquivo')]};
+  globalThis.document.querySelectorAll=s=>s==='[role="menu"]'?[menu]:[];
+  assert.equal(pageControl('searchmenu',pageIdFb,pageName),item);
+  globalThis.document.querySelectorAll=s=>s==='[role="menu"]'?[menu,menu]:[];
+  assert.equal(pageControl('searchmenu',pageIdFb,pageName),false);
 });
 
 test('Página: post novo com o texto confirma a publicação. Post antigo igual ou editor aberto não confirmam',t=>{
@@ -277,11 +323,13 @@ test('Página: post novo com o texto confirma a publicação. Post antigo igual 
 test('Página: diagnóstico lista os botões visíveis fora do feed, ou os da janela aberta',t=>{
   const hidden={...node('Oculto'),checkVisibility:()=>false};
   facebookPage(t,{buttons:[node('Editar'),node('',{label:'Ver mais opções'}),hidden,node('No que você está pensando?'),node('Editar')]});
-  assert.equal(visibleControls(),'página [Editar | Ver mais opções | No que você está pensando?]');
-  const dialog={...node(''),querySelectorAll:s=>s.startsWith('h1')?[node('Criar publicação')]:s.startsWith('button')?[node('Avançar')]:
-    s==='a[href]'?[]:[node('')]};
+  assert.equal(visibleControls(pageName),'página [Editar | Ver mais opções | No que você está pensando?]');
+  const span=node(pageName);
+  const dialog={...node(''),getAttribute:k=>k==='aria-label'?'Criar post':null,
+    querySelectorAll:s=>s.startsWith('h1')?[]:s.startsWith('button')?[node('Postar')]:
+      s==='a[href]'?[]:s==='*'?[node(pageName,{children:[span]}),span,node('Público')]:[node('')]};
   globalThis.document.querySelectorAll=s=>s==='[role="dialog"]'?[dialog]:[];
-  assert.equal(visibleControls(),'janela: títulos [Criar publicação] botões [Avançar] links [] editores 1');
+  assert.equal(visibleControls(pageName),'janela: rótulo [Criar post] títulos [] botões [Postar] links [] editores 1 · nome da Página 1x');
 });
 
 test('Página: quando a pesquisa e a caixa de publicação não aparecem, o histórico registra o que estava na tela',async t=>{
@@ -310,4 +358,28 @@ test('Página: quando a pesquisa e a caixa de publicação não aparecem, o hist
     'Caixa de publicação não apareceu. Na tela: página [Editar | No que você está pensando?]'
   ]);
   assert.ok(!report.serialize().some(e=>e.message==='Clique em Publicar'));
+});
+
+test('Página: pesquisa pelo menu conta como atividade da sessão, sem publicar',async t=>{
+  t.mock.method(globalThis,'setTimeout',fn=>{fn();return 0;});
+  let current=pageUrl, menuOpen=false;
+  const steps=[];
+  const control=kind=>({click:async()=>{steps.push('clicar '+kind);if(kind==='search')menuOpen=true;},
+    type:async text=>steps.push('digitar '+text),press:async()=>{}});
+  const page={url:()=>current,
+    async goto(url){current=url;return {status:()=>200,request:()=>({redirectChain:()=>[]}),url:()=>current};},
+    async evaluate(fn){ if(fn===inspectDocument) return {url:current,title:pageName,ready:true}; return false; },
+    async waitForFunction(fn,opts,kind){
+      if(fn===pageControl && kind==='identify') return {jsonValue:async()=>'direct',dispose:async()=>{}};
+      if(fn===pageControl && kind==='query' && menuOpen && !steps.includes('clicar searchmenu')) throw Error('timeout');
+      if(fn===pageControl && ['search','searchmenu','query'].includes(kind)) return {asElement:()=>control(kind)};
+      return {dispose:async()=>{}};
+    }
+  };
+  const report=createReport();
+  const result=await warmPage(page,{page_category:'shopping',page_category_label:'Compras e varejo'},report,
+    {managed:true,admin:true,id:pageIdFb,name:pageName},async()=>{});
+  assert.equal(result,'search');
+  assert.deepEqual(steps,['clicar search','clicar searchmenu','digitar Compras e varejo']);
+  assert.ok(report.serialize().some(e=>e.message==='Pesquisa dentro da Página · Compras e varejo' && e.status==='confirmed'));
 });
