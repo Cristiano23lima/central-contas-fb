@@ -217,23 +217,26 @@ export function pagePosts(text, before) {
 // se publica o texto original, 'done' quando o editor com o texto fechou e
 // nada indica envio em andamento. Elementos ocultos contam: o editor fica
 // atrás da janela e do aviso “Postando” enquanto o post é enviado.
+// Um aviso na frente, como “Facilite o contato com você” (botão do WhatsApp),
+// segura o envio: o “Postando” fica atrás dele, sob aria-hidden, até o aviso
+// ser respondido (visto no Dolphin, FB-001, 20/12/2026). Aí o estado é 'modal'.
 export function publishState(text) {
   if (location.origin !== 'https://www.facebook.com') return false;
   const norm = s => (s || '').normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase();
   const visible = el => el.getClientRects().length && el.checkVisibility({visibilityProperty:true,opacityProperty:true});
+  const front = el => !el.closest('[aria-hidden="true"]');
   const label = el => norm(el.getAttribute('aria-label') || el.innerText);
   const textbox = '[role="textbox"][contenteditable="true"]';
   const modals = [...document.querySelectorAll('[role="dialog"],[role="alertdialog"]')].filter(el => visible(el) && !el.querySelector(textbox));
   if (modals.some(m => [...m.querySelectorAll('button,[role="button"]')].some(el => visible(el) && /\boriginal\b/.test(label(el))))) return 'choice';
   const sending = /^(postando|publicando|posting|publishing|publicación en curso)…?\.{0,3}$/;
-  const posting = [...document.querySelectorAll('span,[role="status"],[role="progressbar"]')]
-    .some(el => visible(el) && sending.test(norm(el.innerText)));
-  if ([...document.querySelectorAll(textbox)].some(el => norm(el.innerText) === norm(text))) {
-    // Um aviso com texto, sem o envio em andamento, pode estar segurando o post.
-    return !posting && modals.some(m => norm(m.innerText).length >= 15 && !/^(postando|publicando|posting|publishing)\b/.test(norm(m.innerText)))
-      ? 'modal' : false;
-  }
-  return posting ? false : 'done';
+  const indicators = [...document.querySelectorAll('span,[role="status"],[role="progressbar"]')]
+    .filter(el => visible(el) && sending.test(norm(el.innerText)));
+  const notice = modals.some(m => front(m) && norm(m.innerText).length >= 15 && !/^(postando|publicando|posting|publishing)\b/.test(norm(m.innerText)));
+  const held = notice && !indicators.some(front);
+  if ([...document.querySelectorAll(textbox)].some(el => norm(el.innerText) === norm(text))) return held ? 'modal' : false;
+  if (indicators.length) return held ? 'modal' : false;
+  return 'done';
 }
 
 // Executada no documento quando um controle não aparece. Lista só rótulos de

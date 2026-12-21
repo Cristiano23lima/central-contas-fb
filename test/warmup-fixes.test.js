@@ -489,6 +489,40 @@ test('depois de Postar: espera o envio, reconhece a pergunta do original e um av
   assert.equal(publishState('Bom dia, Canadá!'),'done');
 });
 
+// Visto no Dolphin (FB-001, 20/12/2026): depois de Postar, o aviso do botão do
+// WhatsApp abre na frente e o “Postando” fica atrás dele, sob aria-hidden,
+// sem avançar até o aviso ser respondido.
+test('depois de Postar: aviso do WhatsApp na frente do “Postando” segura o envio e é tratado como aviso',t=>{
+  const {editor,state,press}=composerPage(t);
+  const spans=[];
+  const query=globalThis.document.querySelectorAll;
+  globalThis.document.querySelectorAll=s=>s.startsWith('span')?spans:query(s);
+  const behind={...node('Postando'),closest:s=>s.includes('aria-hidden')?{}:null};
+  const text='Exciting news coming soon. Follow us!';
+  const whatsapp=()=>modalOf('Facilite o contato com você. Adicione um botão do WhatsApp para que as pessoas enviem mensagens a você direto do post.',
+    [press('Fechar'),press('Adicionar botão do WhatsApp'),press('Agora não')]);
+  editor.innerText=text;
+  spans.push(node('Postando'));
+  assert.equal(publishState(text),false);
+  spans.length=0;
+  spans.push(behind,behind);
+  state.modal=whatsapp();
+  assert.equal(publishState(text),'modal');
+  // Editor já fechado, mas o “Postando” continua atrás do aviso.
+  editor.innerText='';
+  assert.equal(publishState(text),'modal');
+  // Aviso respondido: o envio volta para a frente e termina.
+  state.modal=null;
+  spans.length=0;
+  spans.push(node('Postando'));
+  assert.equal(publishState(text),false);
+  spans.length=0;
+  assert.equal(publishState(text),'done');
+  // O mesmo aviso depois do envio concluído não segura nada.
+  state.modal=whatsapp();
+  assert.equal(publishState(text),'done');
+});
+
 function publishFlow(t,states,{dismiss=[],posted=true}={}) {
   t.mock.method(globalThis,'setTimeout',fn=>{fn();return 0;});
   let current=pageUrl;
