@@ -6,6 +6,8 @@ import { fixture } from './helpers/operations-db.js';
 import { createReport } from '../agent/history.mjs';
 import { inspectDocument } from '../agent/navigation.mjs';
 import createBM, { businessId } from '../agent/routines/create-bm.mjs';
+import warmPage, { pageControl, pagePosts, visibleControls } from '../agent/routines/warm-page.mjs';
+import { pageLink } from '../agent/routines/create-page.mjs';
 
 async function setup(t, codes = ['FB-001']) {
   const {api,sql,env} = fixture();
@@ -194,4 +196,118 @@ test('Central informa ao agente quando o BM já foi solicitado neste plano',asyn
   sql.prepare("INSERT INTO warmup_sessions(plan_id,account_id,day,phase,started_at,activities) VALUES(1,1,7,'create_bm',5,?)")
     .run(JSON.stringify([{message:'BM submetido',status:'attempt'}]));
   assert.equal((await next()).bm_attempted,true);
+});
+
+// Página como no print da FB-001: sem botão “Criar publicação”. O editor abre
+// pela caixa “No que você está pensando?” e a pesquisa fica fora da tela.
+const pageIdFb = '61597678955779', pageName = 'Élodie Tremblay', pageUrl = pageLink(pageIdFb);
+const node = (innerText, extra={}) => ({innerText, textContent:innerText, getClientRects:()=>[1], checkVisibility:()=>true,
+  closest:()=>null, getAttribute:k=>k==='aria-label'?extra.label??null:null, children:extra.children||[], href:extra.href});
+
+function facebookPage(t, {buttons, dialogs=[], articles=[], menus=[]}) {
+  const main = {querySelectorAll:s=>s.startsWith('h1')?[node(pageName)]:s.startsWith('button')?buttons:[]};
+  const banner = {querySelectorAll:()=>[node('Seu perfil',{href:pageUrl})]};
+  globalThis.location = new URL(pageUrl);
+  globalThis.document = {
+    querySelector:s=>s.startsWith('main')?main:banner,
+    querySelectorAll:s=>s==='[role="dialog"]'?dialogs:s==='[role="menu"]'?menus:
+      s.startsWith('[role="dialog"] ')?dialogs.flatMap(d=>d.querySelectorAll('[role="textbox"][contenteditable="true"]')):articles
+  };
+  t.after(()=>{delete globalThis.location;delete globalThis.document;});
+}
+
+test('Página: a caixa “No que você está pensando?” abre o editor. Duas caixas ou uma janela aberta bloqueiam',t=>{
+  const buttons=[node('Painel de negócios'),node('Editar'),node('Anunciar'),node('No que você está pensando?'),
+    node('Vídeo ao vivo'),node('Foto/vídeo'),node('Reel')];
+  facebookPage(t,{buttons});
+  assert.equal(pageControl('post',pageIdFb,pageName),buttons[3]);
+  buttons[3].innerText='What’s on your mind, Élodie?';
+  assert.equal(pageControl('post',pageIdFb,pageName),buttons[3]);
+  buttons[3].innerText='Que voulez-vous dire ?';
+  assert.equal(pageControl('post',pageIdFb,pageName),buttons[3]);
+  buttons[3].innerText='No que você está pensando? Comentários';
+  assert.equal(pageControl('post',pageIdFb,pageName),false);
+  buttons[3].innerText='No que você está pensando?';
+  buttons.push(node('Criar publicação'));
+  assert.equal(pageControl('post',pageIdFb,pageName),false);
+  buttons.pop();
+  globalThis.document.querySelectorAll=s=>s==='[role="dialog"]'?[node('')]:[];
+  assert.equal(pageControl('post',pageIdFb,pageName),false);
+  assert.equal(pageControl('search',pageIdFb,pageName),false);
+});
+
+test('Página: autor só com o nome no editor autoriza Publicar uma vez. Nome repetido ou link de outro ID bloqueiam',t=>{
+  let clicks=0;
+  const publish={...node('Publicar'),click:()=>{clicks++;}};
+  const span=node(pageName), wrapper=node(pageName,{children:[span]});
+  let everything=[wrapper,span,node('Público')], links=[];
+  const dialog={...node(''),querySelectorAll:s=>s.startsWith('h1')?[node('Criar publicação')]:s==='a[href]'?links:
+    s==='*'?everything:s.startsWith('button')?[publish]:[node('Texto simples')]};
+  facebookPage(t,{buttons:[],dialogs:[dialog]});
+  const send=()=>pageControl('publish',pageIdFb,pageName,'Texto simples');
+  assert.equal(send(),true);
+  assert.equal(clicks,1);
+  everything=[wrapper,span,node(pageName)];
+  assert.equal(send(),false);
+  everything=[wrapper,span];
+  links=[node(pageName,{href:pageLink('12345678')})];
+  assert.equal(send(),false);
+  links=[node(pageName,{href:pageUrl})];
+  assert.equal(send(),true);
+  assert.equal(clicks,2);
+});
+
+test('Página: post novo com o texto confirma a publicação. Post antigo igual ou editor aberto não confirmam',t=>{
+  const article=text=>({textContent:text,parentElement:{closest:()=>null}});
+  const articles=[article('Élodie Tremblay atualizou a foto da capa.'),article('Élodie Tremblay Bom dia, Canadá!')];
+  const editor=node('');
+  facebookPage(t,{buttons:[],articles,dialogs:[]});
+  const before=pagePosts('Bom dia, Canadá!',null);
+  assert.equal(before,1);
+  assert.equal(pagePosts('Bom dia, Canadá!',before),false);
+  articles.push(article('Élodie Tremblay  Bom   dia, Canadá! Curtir Comentar'));
+  assert.equal(pagePosts('Bom dia, Canadá!',before),true);
+  globalThis.document.querySelectorAll=s=>s.startsWith('[role="dialog"] ')?[editor]:articles;
+  editor.innerText='Bom dia, Canadá!';
+  assert.equal(pagePosts('Bom dia, Canadá!',before),false);
+  globalThis.location=new URL('https://example.org/');
+  assert.equal(pagePosts('Bom dia, Canadá!',null),-1);
+});
+
+test('Página: diagnóstico lista os botões visíveis fora do feed, ou os da janela aberta',t=>{
+  const hidden={...node('Oculto'),checkVisibility:()=>false};
+  facebookPage(t,{buttons:[node('Editar'),node('',{label:'Ver mais opções'}),hidden,node('No que você está pensando?'),node('Editar')]});
+  assert.equal(visibleControls(),'página [Editar | Ver mais opções | No que você está pensando?]');
+  const dialog={...node(''),querySelectorAll:s=>s.startsWith('h1')?[node('Criar publicação')]:s.startsWith('button')?[node('Avançar')]:
+    s==='a[href]'?[]:[node('')]};
+  globalThis.document.querySelectorAll=s=>s==='[role="dialog"]'?[dialog]:[];
+  assert.equal(visibleControls(),'janela: títulos [Criar publicação] botões [Avançar] links [] editores 1');
+});
+
+test('Página: quando a pesquisa e a caixa de publicação não aparecem, o histórico registra o que estava na tela',async t=>{
+  t.mock.method(globalThis,'setTimeout',fn=>{fn();return 0;});
+  let current=pageUrl;
+  const page={url:()=>current,
+    async goto(url){current=url;return {status:()=>200,request:()=>({redirectChain:()=>[]}),url:()=>current};},
+    async evaluate(fn){
+      if(fn===inspectDocument) return {url:current,title:pageName,ready:true};
+      if(fn===visibleControls) return 'página [Editar | No que você está pensando?]';
+      return false;
+    },
+    async waitForFunction(fn,opts,kind){
+      if(fn===pageControl && kind==='identify') return {jsonValue:async()=>'direct',dispose:async()=>{}};
+      if(fn===pageControl && ['search','post'].includes(kind)) throw Object.assign(Error('timeout'),{name:'TimeoutError'});
+      return {dispose:async()=>{}};
+    }
+  };
+  const report=createReport();
+  const proof={managed:true,admin:true,id:pageIdFb,name:pageName};
+  await assert.rejects(warmPage(page,{page_category:'shopping',page_posts:['Bom dia, Canadá!']},report,proof,async()=>{}),
+    /Nenhuma pesquisa ou publicação confirmada/);
+  const notes=report.serialize().filter(e=>e.status==='diagnostic').map(e=>e.message);
+  assert.deepEqual(notes,[
+    'Botão de pesquisa da Página não apareceu. Na tela: página [Editar | No que você está pensando?]',
+    'Caixa de publicação não apareceu. Na tela: página [Editar | No que você está pensando?]'
+  ]);
+  assert.ok(!report.serialize().some(e=>e.message==='Clique em Publicar'));
 });

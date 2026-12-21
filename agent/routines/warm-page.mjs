@@ -59,8 +59,13 @@ export function pageControl(action, id, name, text, selfId) {
   const dialogs = select(document,'[role="dialog"]');
   if (action === 'post' || action === 'search') {
     if (dialogs.length) return false;
+    // A Página pode abrir o editor por um botão “Criar publicação” ou pela
+    // caixa “No que você está pensando?”, às vezes seguida do nome.
+    const mind = '(, [^?]{1,80})? ?\\?';
     return button(main, action === 'post'
-      ? /^(criar (uma )?publicação|create (a )?post|crear (una )?publicación|créer une publication|crea (un )?post)$/
+      ? RegExp('^(criar (uma )?publicação|create (a )?post|crear (una )?publicación|créer une publication|crea (un )?post|' +
+        `no que você está pensando${mind}|what['’]s on your mind${mind}|¿qué estás pensando${mind}|` +
+        `que voulez-vous dire${mind}|exprimez-vous${mind}|a cosa stai pensando${mind})$`)
       : /^(pesquisar nesta página|search this page|buscar en esta página|rechercher sur cette page|cerca in questa pagina)$/);
   }
   const dialog = one(dialogs);
@@ -73,8 +78,14 @@ export function pageControl(action, id, name, text, selfId) {
     return !!input && norm(input.value) === norm(text) && !!select(dialog,'[role="listitem"],[role="status"]').length;
   }
   if (!title.some(s=>/^(criar (uma )?publicação|create (a )?post|crear (una )?publicación|créer une publication|crea (un )?post)$/.test(s))) return false;
-  const author = one(select(dialog,'a[href]').filter(a=>norm(a.innerText) === norm(name)));
-  if (!author || !target(author.href)) return false;
+  // O autor pode ser um link ou só o nome. Um link com o nome deve levar a
+  // esta Página. Sem link, o nome precisa aparecer uma única vez. O perfil
+  // ativo já foi confirmado pela barra superior acima.
+  const authors = select(dialog,'a[href]').filter(a=>norm(a.innerText) === norm(name));
+  if (authors.length) {
+    if (!one(authors) || !target(authors[0].href)) return false;
+  } else if (!one(select(dialog,'*').filter(el => label(el) === norm(name) &&
+    ![...(el.children || [])].some(child => label(child) === norm(name))))) return false;
   const editor = one(select(dialog,'[role="textbox"][contenteditable="true"]'));
   if (!editor) return false;
   if (action === 'editor') return !norm(editor.innerText) && editor;
@@ -83,6 +94,59 @@ export function pageControl(action, id, name, text, selfId) {
     if (publish) { publish.click(); return true; }
   }
   return false;
+}
+
+// Executada no documento. Sem before, conta os posts com o texto. Com before,
+// confirma que surgiu um post novo com o texto e que o editor fechou.
+export function pagePosts(text, before) {
+  if (location.origin !== 'https://www.facebook.com') return before == null ? -1 : false;
+  const norm = s => (s || '').normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase();
+  const wanted = norm(text);
+  if (!wanted) return before == null ? -1 : false;
+  const count = [...document.querySelectorAll('[role="article"],article')]
+    .filter(el => !el.parentElement?.closest('[role="article"],article') && norm(el.textContent).includes(wanted)).length;
+  if (before == null) return count;
+  const open = [...document.querySelectorAll('[role="dialog"] [role="textbox"][contenteditable="true"]')]
+    .some(el => norm(el.innerText) === wanted);
+  return before >= 0 && count > before && !open;
+}
+
+// Executada no documento quando um controle não aparece. Lista só rótulos de
+// botões, títulos e itens de menu fora do feed, para ajustar a rotina.
+export function visibleControls() {
+  if (location.origin !== 'https://www.facebook.com') return '';
+  const norm = s => (s || '').normalize('NFC').trim().replace(/\s+/g,' ');
+  const visible = el => el.getClientRects().length && el.checkVisibility({visibilityProperty:true,opacityProperty:true}) &&
+    !el.closest('[aria-hidden="true"],article,[role="article"],[role="feed"]');
+  const labels = (root, selector, max) => !root ? '' : [...new Set([...root.querySelectorAll(selector)].filter(visible)
+    .map(el => norm(el.getAttribute('aria-label') || el.innerText).slice(0,40)).filter(Boolean))].slice(0,max).join(' | ');
+  const parts = [];
+  const dialogs = [...document.querySelectorAll('[role="dialog"]')].filter(visible);
+  for (const dialog of dialogs.slice(0,2)) {
+    parts.push('janela: títulos [' + labels(dialog,'h1,h2,h3,[role="heading"]',8) + '] botões [' + labels(dialog,'button,[role="button"]',25) +
+      '] links [' + labels(dialog,'a[href]',10) + '] editores ' + dialog.querySelectorAll('[role="textbox"][contenteditable="true"]').length);
+  }
+  for (const menu of [...document.querySelectorAll('[role="menu"]')].filter(visible).slice(0,1)) {
+    parts.push('menu [' + labels(menu,'[role="menuitem"]',20) + ']');
+  }
+  if (!dialogs.length) parts.push('página [' + labels(document.querySelector('main,[role="main"]'),'button,[role="button"]',45) + ']');
+  return parts.join(' · ').slice(0,2500);
+}
+
+const steps = {
+  search: 'Botão de pesquisa da Página', query: 'Campo de pesquisa da Página', results: 'Resultado da pesquisa',
+  post: 'Caixa de publicação', editor: 'Editor da publicação', publish: 'Botão Publicar'
+};
+const missing = step => Error('Controle da Página ausente: ' + step);
+
+// O diagnóstico nunca interrompe nem muda o resultado da sessão.
+async function describe(page, report, error) {
+  const step = /^Controle da Página ausente: (\w+)$/.exec(error?.message || '')?.[1];
+  if (!steps[step]) return;
+  try {
+    const seen = await page.evaluate(visibleControls);
+    if (typeof seen === 'string' && seen) report.push(steps[step] + ' não apareceu. Na tela: ' + seen, 'diagnostic');
+  } catch { /* Página fechada ou em navegação. */ }
 }
 
 async function confirmActor(page, {id,name}) {
@@ -124,9 +188,14 @@ async function confirmActor(page, {id,name}) {
 }
 
 async function element(page,action,proof) {
-  const handle = await page.waitForFunction(pageControl,{timeout:5000},action,proof.id,proof.name,null,proof.selfId);
+  let handle;
+  try {
+    handle = await page.waitForFunction(pageControl,{timeout:5000},action,proof.id,proof.name,null,proof.selfId);
+  } catch (cause) {
+    throw Object.assign(missing(action),{cause});
+  }
   const el = handle.asElement();
-  if (!el) throw Error('Controle da Página não confirmado.');
+  if (!el) throw missing(action);
   return el;
 }
 
@@ -135,7 +204,11 @@ async function search(page, proof, term) {
   const field = await element(page,'query',proof);
   await field.type(term);
   await field.press('Enter');
-  await page.waitForFunction(pageControl,{timeout:6500},'results',proof.id,proof.name,term,proof.selfId);
+  try {
+    await page.waitForFunction(pageControl,{timeout:6500},'results',proof.id,proof.name,term,proof.selfId);
+  } catch (cause) {
+    throw Object.assign(missing('results'),{cause});
+  }
 }
 
 async function post(page,proof,text,report,authorize) {
@@ -144,11 +217,21 @@ async function post(page,proof,text,report,authorize) {
   await editor.type(text);
   const previous = await page.evaluate(() => [...document.querySelectorAll('[role="alert"],[role="status"]')]
     .map(el => el.innerText?.trim().replace(/\s+/g,' ')));
+  const before = await page.evaluate(pagePosts,text,null);
   await authorize();
-  if (!await page.evaluate(pageControl,'publish',proof.id,proof.name,text,proof.selfId)) return false;
+  if (!await page.evaluate(pageControl,'publish',proof.id,proof.name,text,proof.selfId)) throw missing('publish');
   report.push('Clique em Publicar', 'attempt');
   await recordPublication(page,report,previous);
-  return report.serialize().at(-1)?.status === 'confirmed';
+  if (report.serialize().at(-1)?.status === 'confirmed') return true;
+  // Nem sempre o Facebook mostra um aviso. O post novo na Página também confirma.
+  if (typeof before !== 'number' || before < 0) return false;
+  try {
+    await (await page.waitForFunction(pagePosts,{timeout:10000,polling:500},text,before)).dispose();
+  } catch {
+    return false;
+  }
+  report.push('Publicação encontrada na Página', 'confirmed');
+  return true;
 }
 
 export default async function warmPage(page,plan,report,proof,authorize) {
@@ -162,7 +245,8 @@ export default async function warmPage(page,plan,report,proof,authorize) {
     await search(page,actor,term);
     activity = 'search';
     report.push('Pesquisa dentro da Página · ' + term,'confirmed');
-  } catch {
+  } catch (error) {
+    await describe(page,report,error);
     report.push('Pesquisa interna não confirmada. Etapa ignorada.','failed_recovery');
   }
   // Voltar ao destino verificado antes de abrir o editor. Nunca publicar
@@ -177,7 +261,8 @@ export default async function warmPage(page,plan,report,proof,authorize) {
     try {
       if (await post(page,author,text,report,()=>authorize('publish',proof))) activity = 'publication';
       else report.push('Publicação sem confirmação. Confira a Página antes de repetir.', 'unverified');
-    } catch {
+    } catch (error) {
+      await describe(page,report,error);
       report.push('Não foi possível confirmar o editor, o autor ou a publicação. Confira a Página antes de repetir.','unverified');
     }
   }
