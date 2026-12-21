@@ -158,9 +158,13 @@ export function pageControl(action, id, name, text, selfId) {
   }
   // Janela de post sem título: o editor de Página tem “Salvar como rascunho”,
   // que não existe em comentários nem em mensagens. Um título diferente bloqueia.
+  // Com o editor vazio, o Facebook desativa esse botão (editor em página
+  // inteira na VPS, sessão 66): ele só prova, nunca é clicado, e vale desativado.
   const composer = /^(criar (uma )?(publicação|post)|create (a )?post|crear (una )?(publicación|post)|créer une publication|crea (un )?post)$/;
-  if (title.length ? !title.some(s=>composer.test(s))
-    : !button(dialog,/^(salvar como rascunho|save as draft|guardar como borrador|enregistrer comme brouillon|salva come bozza)$/)) {
+  const draft = /^(salvar como rascunho|save as draft|guardar como borrador|enregistrer comme brouillon|salva come bozza)$/;
+  const drawn = [...dialog.querySelectorAll('button,[role="button"]')].filter(el => el.getClientRects().length &&
+    el.checkVisibility({visibilityProperty:true,opacityProperty:true}) && !el.closest('[aria-hidden="true"],article,[role="article"],[role="feed"]'));
+  if (title.length ? !title.some(s=>composer.test(s)) : !drawn.some(el => draft.test(label(el)))) {
     return no(title.length ? 'título da janela: ' + title.join(' | ').slice(0,60) : 'janela sem título e sem Salvar como rascunho');
   }
   // O autor pode ser um link ou só o nome, inclusive repetido na prévia do
@@ -246,23 +250,31 @@ export function visibleControls(name) {
   const norm = s => (s || '').normalize('NFC').trim().replace(/\s+/g,' ');
   const visible = el => el.getClientRects().length && el.checkVisibility({visibilityProperty:true,opacityProperty:true}) &&
     !el.closest('[aria-hidden="true"],article,[role="article"],[role="feed"]');
+  const off = el => el.disabled || !!el.closest('[aria-disabled="true"]');
   const labels = (root, selector, max) => !root ? '' : [...new Set([...root.querySelectorAll(selector)].filter(visible)
-    .map(el => norm(el.getAttribute('aria-label') || el.innerText).slice(0,40)).filter(Boolean))].slice(0,max).join(' | ');
+    .map(el => { const text = norm(el.getAttribute('aria-label') || el.innerText).slice(0,40); return text && off(el) ? text + ' (desativado)' : text; })
+    .filter(Boolean))].slice(0,max).join(' | ');
+  const named = root => !name || !root ? 0 : [...root.querySelectorAll('*')].filter(el => visible(el) && norm(el.innerText) === norm(name) &&
+    ![...el.children].some(child => norm(child.innerText) === norm(name))).length;
   const parts = [];
   const dialogs = [...document.querySelectorAll('[role="dialog"],[role="alertdialog"]')].filter(visible);
   for (const dialog of dialogs.slice(0,2)) {
     const own = [dialog.getAttribute('aria-label'), ...(dialog.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
       .map(ref => document.getElementById(ref)?.innerText)].map(s => norm(s).slice(0,40)).filter(Boolean).join(' | ');
-    const named = !name ? 0 : [...dialog.querySelectorAll('*')].filter(el => visible(el) && norm(el.innerText) === norm(name) &&
-      ![...el.children].some(child => norm(child.innerText) === norm(name))).length;
     parts.push('janela: rótulo [' + own + '] títulos [' + labels(dialog,'h1,h2,h3,[role="heading"]',8) + '] botões [' + labels(dialog,'button,[role="button"]',25) +
       '] links [' + labels(dialog,'a[href]',10) + '] editores ' + dialog.querySelectorAll('[role="textbox"][contenteditable="true"]').length +
-      ' · nome da Página ' + named + 'x');
+      ' · nome da Página ' + named(dialog) + 'x');
   }
   for (const menu of [...document.querySelectorAll('[role="menu"]')].filter(visible).slice(0,1)) {
     parts.push('menu [' + labels(menu,'[role="menuitem"]',20) + ']');
   }
-  if (!dialogs.length) parts.push('página [' + labels(document.querySelector('main,[role="main"]'),'button,[role="button"]',45) + ']');
+  if (!dialogs.length) {
+    const main = document.querySelector('main,[role="main"]');
+    // Editor em página inteira: sem janela, tudo fica na área principal.
+    const page = /^\/post\/create\/?$/.test(location.pathname) && main ? ' títulos [' + labels(main,'h1,h2,h3,[role="heading"]',8) + '] editores ' +
+      main.querySelectorAll('[role="textbox"][contenteditable="true"]').length + ' · nome da Página ' + named(main) + 'x' : '';
+    parts.push('página [' + labels(main,'button,[role="button"]',45) + ']' + page);
+  }
   parts.unshift('endereço ' + location.pathname);
   return parts.join(' · ').slice(0,2500);
 }

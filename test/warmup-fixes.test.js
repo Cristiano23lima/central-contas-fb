@@ -843,3 +843,32 @@ test('Central envia ao agente os rótulos da categoria em todos os idiomas e as 
   assert.ok(plan.page_posts.length>0);
   assert.ok(plan.page_posts.every(text=>/^[\x20-\x7E’]+$/.test(text)),'publicações em inglês');
 });
+
+// Sessão 66 (VPS): o editor abriu em página inteira em /post/create, sem
+// janela e sem título. Com o editor vazio, “Salvar como rascunho” e
+// “Postar” ficam desativados.
+test('editor em página inteira: “Salvar como rascunho” desativado prova o editor. “Postar” desativado não é clicado',t=>{
+  const clicked=[];
+  const disabled=(text,state)=>({...node(text),closest:s=>s.includes('aria-disabled')&&state.off?{}:null,click(){clicked.push(text);}});
+  const postState={off:true};
+  const editor=node('');
+  const buttons=[node('Pessoas'),disabled('Salvar como rascunho',{off:true}),node('Programar'),disabled('Postar',postState)];
+  const main={getAttribute:()=>null,querySelectorAll:s=>s.startsWith('h1')?[]:s==='a[href]'?[]:s==='*'?[node(pageName)]:
+    s.startsWith('button')?buttons:s.startsWith('[role="textbox"]')?[editor]:[]};
+  const banner={querySelectorAll:s=>s==='a[href]'?[node('Seu perfil',{href:pageUrl})]:[]};
+  globalThis.location=new URL('https://www.facebook.com/post/create');
+  globalThis.document={querySelector:s=>s.startsWith('main')?main:banner,querySelectorAll:()=>[],getElementById:()=>null};
+  t.after(()=>{delete globalThis.location;delete globalThis.document;});
+  assert.equal(pageControl('editor',pageIdFb,pageName),editor);
+  assert.equal(visibleControls(pageName),'endereço /post/create · página [Pessoas | Salvar como rascunho (desativado) | Programar | Postar (desativado)] títulos [] editores 1 · nome da Página 1x');
+  const text='Exciting news coming soon. Follow us!';
+  editor.innerText=text;
+  assert.equal(pageControl('?publish',pageIdFb,pageName,text),'botão Postar ausente ou repetido');
+  assert.equal(pageControl('publish',pageIdFb,pageName,text),false);
+  postState.off=false;
+  assert.equal(pageControl('publish',pageIdFb,pageName,text),true);
+  assert.deepEqual(clicked,['Postar']);
+  // Sem “Salvar como rascunho”, a área principal não é tratada como editor de post.
+  buttons.splice(1,1);
+  assert.equal(pageControl('?editor',pageIdFb,pageName),'janela sem título e sem Salvar como rascunho');
+});

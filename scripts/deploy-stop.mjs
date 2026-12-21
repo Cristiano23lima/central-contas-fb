@@ -30,7 +30,9 @@ const pageRoutines = {
     // Com a proteção, antes da troca de rascunho no editor (commit 2e4a890).
     '809677df457ccc353e14ea2b60bfccae0c36549c5888d31872c9fb296f472381',
     // Com a troca de rascunho por selectAll, antes do Ctrl+A e da categoria pelo idioma da tela (commit fd7a3f0).
-    '8e42c02f63236a71cfe252d5c13ae9f0ec6dd5cc2fe9ae2954307a2c9f276066'
+    '8e42c02f63236a71cfe252d5c13ae9f0ec6dd5cc2fe9ae2954307a2c9f276066',
+    // Com o Ctrl+A e a categoria pelo idioma da tela (commit 2bf2bed), instalada na VPS em 21/12/2026.
+    'f7df8ce8d37722a74f85910d53c0c00cc91d7b28938d4ac012c77945c789fd85'
   ],
   // Versões de 868521f e de 5815b34. A nova exige o ID do BM na URL e não
   // repete o envio. Usa navigation.mjs, atualizado no mesmo pacote.
