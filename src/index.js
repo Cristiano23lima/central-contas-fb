@@ -15,7 +15,7 @@ import {
   describeAd
 } from './monitor.js';
 import { initialTikTok, operations, monitorOperations, OpsError } from './operations.js';
-import { handleWarmup, WarmupError } from './warmup.js';
+import { handleWarmup, WarmupError, expireStalledSessions } from './warmup.js';
 import {
   createDolphinProfile,
   updateDolphinProfile,
@@ -890,7 +890,8 @@ export default {
         if (e instanceof ProxyError) return json({error:e.message,field:'proxy'},e.status);
         if (e instanceof HttpError || e instanceof WarmupError) return json({ error: e.message }, e.status);
         if (e instanceof OpsError) return json({error:e.message},e.status);
-        if (e instanceof DolphinError) return json({ error: e.message }, e.status || 502);
+        // Um 401 do Dolphin é token inválido, não sessão expirada no painel.
+        if (e instanceof DolphinError) return json({ error: e.message }, e.status === 401 ? 502 : e.status || 502);
         console.error('api', e);
         const msg = String(e && e.message).startsWith('ENCRYPTION_KEY') ? e.message : 'Erro interno';
         return json({ error: msg }, 500);
@@ -923,6 +924,11 @@ export default {
           await maybeDailySummary(env, event.scheduledTime);
         } catch (e) {
           console.error('resumo', e);
+        }
+        try {
+          await expireStalledSessions(env);
+        } catch (e) {
+          console.error('warmup-watchdog', e.name);
         }
       })()
     );

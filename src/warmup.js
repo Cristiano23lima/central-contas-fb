@@ -261,9 +261,10 @@ async function resumePlan(request, env, id) {
     }
   }
   // Revalide a exclusividade na própria escrita, inclusive em dois cliques simultâneos.
+  // Um plano pausado mantém o intervalo entre sessões. Após falha, retoma já.
   const res = await env.DB.prepare(
     `UPDATE warmup_plans SET status = 'pending', error = NULL, current_step = NULL,
-       next_session_at = NULL, finished_at = NULL, day_current = ?, phase = ?, sessions_today = ?, page_name = ?
+       next_session_at = CASE WHEN status = 'paused' THEN next_session_at END, finished_at = NULL, day_current = ?, phase = ?, sessions_today = ?, page_name = ?
      WHERE id = ? AND status = ? AND day_current = ? AND phase = ? AND sessions_today = ?
      AND page_name IS ? AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = warmup_plans.account_id
        AND a.page IS ? AND a.dolphin_profile_id IS ?)
@@ -363,7 +364,11 @@ async function agentNext(env, url, supportsPages) {
      FROM warmup_plans p
      JOIN accounts a ON a.id = p.account_id
      WHERE a.platform = 'facebook' AND p.status IN ('pending', 'running')
-       AND ((? = 1 AND p.current_step IS NULL) OR p.phase NOT IN ('create_page','warm_page'))
+       -- Uma sessão em andamento não volta para a fila, nem ocupa a vaga de outro plano.
+       -- Outro plano da mesma conta em sessão também usa o mesmo perfil do Dolphin.
+       AND p.current_step IS NULL AND (? = 1 OR p.phase NOT IN ('create_page','warm_page'))
+       AND NOT EXISTS (SELECT 1 FROM warmup_plans o WHERE o.account_id = p.account_id
+         AND o.id <> p.id AND o.current_step IS NOT NULL)
        AND (p.next_session_at IS NULL OR p.next_session_at <= ?)
      ORDER BY p.next_session_at ASC, p.created_at ASC
      LIMIT ?`
@@ -405,7 +410,10 @@ async function agentUpdatePlan(request, env, supportsPages) {
   const sets = [];
   const vals = [];
 
-  if (body.current_step !== undefined) { sets.push('current_step = ?'); vals.push(body.current_step); }
+  if (body.current_step !== undefined) {
+    sets.push('current_step = ?', 'step_at = ?');
+    vals.push(body.current_step, body.current_step === null ? null : Date.now());
+  }
   if (body.status) { sets.push('status = ?'); vals.push(body.status); }
   if (body.error !== undefined) { sets.push('error = ?'); vals.push(body.error); }
   if (['phase','sessions_today','day_current','next_session_at','finished_at'].some(k=>k in body)
@@ -460,10 +468,15 @@ async function agentPage(request, env) {
       throw new HttpError(409, 'Confira a Página existente antes de retomar.');
     }
     // Persistir ANTES do clique, inclusive se o navegador ou o agente cair.
-    const result = await env.DB.prepare(`INSERT OR IGNORE INTO settings(key,value,updated_at)
+    // Só um envio deste plano bloqueia outro. A reserva de um plano encerrado
+    // é substituída: se aquela Página existir com este nome, o agente já a
+    // encontra antes de chegar aqui e recusa adotá-la.
+    const result = await env.DB.prepare(`INSERT INTO settings(key,value,updated_at)
       SELECT ?,?,? WHERE ${guard} AND NOT EXISTS (SELECT 1 FROM warmup_sessions
-        WHERE account_id=? AND phase='create_page' AND (activities LIKE '%Clicou em criar%' OR activities LIKE '%Página criada:%'))`)
-      .bind(key,String(p.id),Date.now(),...guardArgs(p.binding),p.account_id).run();
+        WHERE plan_id=? AND phase='create_page' AND (activities LIKE '%Clicou em criar%' OR activities LIKE '%Página criada:%'))
+        AND NOT EXISTS (SELECT 1 FROM settings WHERE key=? AND value=?)
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`)
+      .bind(key,String(p.id),Date.now(),...guardArgs(p.binding),p.id,key,String(p.id)).run();
     if (!result.meta.changes) throw new HttpError(409,'Criação anterior sem confirmação. Confira as Páginas gerenciadas e vincule o ID antes de retomar.');
     return json({reserved:true});
   }
@@ -474,8 +487,8 @@ async function agentPage(request, env) {
   const link = pageLink(body.proof.id);
   const [saved, verified] = await env.DB.batch([
     env.DB.prepare(`UPDATE accounts SET page=?,updated_at=? WHERE id=? AND ${guard}`).bind(link,Date.now(),p.account_id,...guardArgs(p.binding)),
-    env.DB.prepare(`UPDATE warmup_plans SET current_step=? WHERE id=? AND ${guard}`)
-      .bind(verifiedStep,p.id,...guardArgs(link)),
+    env.DB.prepare(`UPDATE warmup_plans SET current_step=?, step_at=? WHERE id=? AND ${guard}`)
+      .bind(verifiedStep,Date.now(),p.id,...guardArgs(link)),
     env.DB.prepare(`DELETE FROM settings WHERE key=? AND EXISTS(SELECT 1 FROM accounts WHERE id=? AND page=?)`)
       .bind(key,p.account_id,link)
   ]);
@@ -513,29 +526,54 @@ async function agentLogSession(request, env) {
   // Uma única transação guarda a tentativa e o progresso. A chave é a hora de
   // início enviada pelo agente para este plano, inclusive em reenvios.
   const unseen = 'NOT EXISTS (SELECT 1 FROM warmup_sessions WHERE plan_id = ? AND started_at = ?)';
+  // Uma falha durante a pausa mantém o plano pausado: Retomar repete a sessão.
   const [updated, logged] = await env.DB.batch([
     env.DB.prepare(`UPDATE warmup_plans SET
-        status = CASE WHEN ? THEN 'done' WHEN ? THEN 'failed' ELSE status END,
-        error = ?, current_step = NULL, finished_at = ?, next_session_at = ?,
+        status = CASE WHEN ? THEN 'done' WHEN ? AND status = 'running' THEN 'failed' ELSE status END,
+        error = ?, current_step = NULL, step_at = NULL,
+        finished_at = CASE WHEN ? OR (? AND status = 'running') THEN ? END, next_session_at = ?,
         day_current = ?, phase = ?, sessions_today = ?
       WHERE id = ? AND status IN ('running','paused') AND day_current = ? AND phase = ?
         AND (? = 0 OR (current_step = ? AND EXISTS (SELECT 1 FROM accounts WHERE id = warmup_plans.account_id
           AND page = ? AND dolphin_profile_id = ?)))
         AND sessions_today = ? AND ${unseen}`)
-      .bind(Number(done), Number(!!error), error, done || error ? finished : null, nextAt,
+      .bind(Number(done), Number(!!error), error, Number(done), Number(!!error), finished, nextAt,
         nextDay, nextPhase, dayDone && !done ? 0 : count, planId, day, phase,
         Number(!error && pagePhase(phase)), verifiedStep, p.binding, p.dolphin_profile_id, p.sessions_today, planId, started),
     env.DB.prepare(`INSERT INTO warmup_sessions
         (plan_id, account_id, day, phase, duration_ms, activities, error, started_at, finished_at)
       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${unseen}`)
       .bind(planId, p.account_id, day, phase, body.duration_ms || 0,
-        body.activities ? JSON.stringify(body.activities) : null, error, started, finished, planId, started)
+        body.activities ? JSON.stringify(body.activities) : null, error, started, finished, planId, started),
+    // Um plano cancelado ou encerrado durante a sessão não guarda a etapa:
+    // ela bloquearia um plano novo da mesma conta.
+    env.DB.prepare(`UPDATE warmup_plans SET current_step = NULL, step_at = NULL
+      WHERE id = ? AND status IN ('cancelled','done','failed') AND current_step IS NOT NULL`).bind(planId)
   ]);
   if (!logged.meta.changes) return json({ duplicate: true });
   if (!updated.meta.changes) return json({ recorded: true, advanced: false });
   if (error) return json({ failed: true, day, phase });
   if (done) return json({ done: true });
   return json({ next_session_at: nextAt, day: nextDay, phase: nextPhase });
+}
+
+// Executada pelo agendamento. Se o agente cair durante a sessão, a etapa
+// nunca é limpa e o plano some da fila sem falhar. Sessões de Página duram
+// poucos minutos e as de perfil até uma hora. A etapa de Página vira falha
+// para o operador conferir o Dolphin. As demais apenas voltam para a fila.
+export async function expireStalledSessions(env, now = Date.now()) {
+  const [pages, others] = await env.DB.batch([
+    env.DB.prepare(`UPDATE warmup_plans SET status = 'failed', current_step = NULL, step_at = NULL,
+        finished_at = ?, next_session_at = NULL,
+        error = 'Sessão interrompida sem relatório do agente. Confira o perfil e as Páginas no Dolphin antes de retomar.'
+      WHERE status = 'running' AND phase IN ('create_page','warm_page') AND current_step IS NOT NULL AND step_at < ?`)
+      .bind(now, now - 2 * 3600000),
+    env.DB.prepare(`UPDATE warmup_plans SET current_step = NULL, step_at = NULL
+      WHERE current_step IS NOT NULL AND step_at < ?
+        AND NOT (status = 'running' AND phase IN ('create_page','warm_page'))`)
+      .bind(now - 3 * 3600000)
+  ]);
+  return { failed: pages.meta.changes, released: others.meta.changes };
 }
 
 async function agentHeartbeat(env) {
