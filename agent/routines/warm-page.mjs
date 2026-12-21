@@ -433,6 +433,38 @@ async function publishing(page,proof,text,report,timeout) {
   }
 }
 
+// O feed da Página carrega os posts aos poucos e troca por espaços vazios os
+// que saem da tela (visto no Dolphin, 21/12/2026; na VPS, o post das 04:06
+// não apareceu nos 15 s de espera). Cada passo da rolagem é conferido.
+const scrollDown = () => window.scrollBy(0, Math.round(innerHeight * 0.6));
+const scrollTop = () => window.scrollTo(0, 0);
+
+// Textos do aquecimento que já aparecem no feed da Página.
+async function postedTexts(page, texts, steps = 8) {
+  const seen = new Set();
+  for (let step = 0; step <= steps; step++) {
+    for (const text of texts) {
+      if (!seen.has(text) && await page.evaluate(pagePosts,text,null).catch(() => -1) > 0) seen.add(text);
+    }
+    if (step < steps) {
+      await page.evaluate(scrollDown).catch(() => {});
+      await pause(1000);
+    }
+  }
+  await page.evaluate(scrollTop).catch(() => {});
+  return seen;
+}
+
+// O post novo é o primeiro do feed. Desce aos poucos e volta ao topo.
+async function findPost(page, text, before, steps = 16) {
+  for (let step = 0; step < steps; step++) {
+    if (await page.evaluate(pagePosts,text,before).catch(() => false) === true) return true;
+    await page.evaluate(step % 8 === 7 ? scrollTop : scrollDown).catch(() => {});
+    await pause(1250);
+  }
+  return false;
+}
+
 async function post(page,proof,text,report,authorize) {
   // Contar antes de abrir o editor, que pode sair do endereço da Página.
   const before = await page.evaluate(pagePosts,text,null);
@@ -455,14 +487,17 @@ async function post(page,proof,text,report,authorize) {
   // A confirmação é o post novo com o texto na própria Página. Um post antigo
   // com o mesmo texto já estava na contagem anterior.
   if (typeof before !== 'number' || before < 0) return false;
-  if (!await visitPage(page,pageLink(proof.id),report,'Conferir publicação na Página',1000,pageRenderWait)) return false;
-  try {
-    await (await page.waitForFunction(pagePosts,{timeout:15000,polling:500},text,before)).dispose();
-  } catch {
-    return false;
+  // O post pode levar alguns segundos para entrar no feed: a Página é aberta
+  // de novo, 20 s depois, antes de desistir.
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    if (attempt > 1) await pause(20000);
+    if (!await visitPage(page,pageLink(proof.id),report,'Conferir publicação na Página',1000,pageRenderWait)) return false;
+    if (await findPost(page,text,before)) {
+      report.push('Publicação encontrada na Página', 'confirmed');
+      return true;
+    }
   }
-  report.push('Publicação encontrada na Página', 'confirmed');
-  return true;
+  return false;
 }
 
 export default async function warmPage(page,plan,report,proof,authorize) {
@@ -491,8 +526,13 @@ export default async function warmPage(page,plan,report,proof,authorize) {
       throw Error('A Página ou o perfil ativo mudou. Publicação bloqueada.');
     }
     const author = await confirmActor(page,proof);
-    const text = posts[Math.floor(Math.random()*posts.length)];
-    try {
+    // Um texto que já está na Página não é repetido: pareceria spam e a
+    // conferência poderia achar o post antigo no lugar do novo.
+    const seen = await postedTexts(page,posts);
+    const fresh = posts.filter(text => !seen.has(text));
+    const text = fresh[Math.floor(Math.random()*fresh.length)];
+    if (!text) report.push('Todos os textos do aquecimento já aparecem na Página. Publicação ignorada para não repetir.', 'diagnostic');
+    else try {
       if (await post(page,author,text,report,()=>authorize('publish',proof))) activity = 'publication';
       else report.push('Publicação sem confirmação. Confira a Página antes de repetir.', 'unverified');
     } catch (error) {

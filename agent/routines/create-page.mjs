@@ -189,7 +189,7 @@ export function managedList(name, diagnostic = false) {
   if (!header && (!empty || links.some(identity) || posts.length || more)) return pending('heading');
   if (empty && (count > 0 || links.some(identity) || posts.length)) return pending('conflict');
   let complete = empty || (count > 0 && ids.size === count);
-  if (!matches.length && !complete && Number.isNaN(count) && ids.size) {
+  if (!matches.length && !complete && Number.isNaN(count) && (ids.size || posts.length)) {
     const nav = [...document.querySelectorAll('nav,[role="navigation"],aside,[role="complementary"]')].filter(visible)
       .find(n=>[...n.querySelectorAll('a[href]')].some(a=>{
         if (!visible(a) || !/^(?:suas páginas|tuas páginas|your pages|tus páginas|vos pages|le tue pagine)\b/.test(label(a))) return false;
@@ -199,7 +199,13 @@ export function managedList(name, diagnostic = false) {
     if (!nav) return pending('menu');
     const menu = [...nav.querySelectorAll('a[href]')].filter(a=>visible(a) && identity(a));
     const menuIds = new Set(menu.map(identity));
-    complete = posts.length === ids.size && ids.size === menuIds.size &&
+    // Página com nome de usuário no endereço (FB-007: /powerplataformacademiabr)
+    // aparece no cartão sem ID. O menu “Suas Páginas” tem o ID: o nome do
+    // cartão precisa bater com uma única Página do menu.
+    const vanity = names.filter(a=>!identity(a)).map(a=>new Set(menu.filter(m=>label(m) === label(a)).map(identity))).filter(found=>found.size);
+    if (vanity.some(found=>found.size !== 1)) return pending('conflict');
+    const cards = new Set([...ids,...vanity.map(found=>[...found][0])]);
+    complete = posts.length === cards.size && cards.size === menuIds.size && [...cards].every(id=>menuIds.has(id)) &&
       rows.every(row=>menu.some(a=>identity(a) === identity(row) && label(a) === label(row))) &&
       !menu.some(matchesName);
     if (!complete) return pending('conflict');
@@ -257,10 +263,11 @@ export function formControl(kind, value) {
       /^(criar (?:uma )?página|create (?:a )?page|crear (?:una )?página|créer (?:une |la )?page|crea pagina)$/.test(norm(el.innerText || el.getAttribute('aria-label'))));
     if (!button) return false;
     // Na versão nova, o botão fica ativo após adicionar a categoria.
-    // O texto da opção popular e o da prévia também aparecem sem seleção.
+    // O texto da opção popular e o da prévia também aparecem sem seleção: a
+    // prova é o marcador “Remover <categoria>” dentro do formulário. O botão
+    // pode ficar fora do elemento do formulário (FB-007 e FB-008, 21/12/2026).
     if (norm(button.innerText || button.getAttribute('aria-label')) === 'criar uma página') {
-      const form = button.closest('form,[role="form"]');
-      const chip = find('button,[role="button"]', el => el.closest('form,[role="form"]') === form &&
+      const chip = find('button,[role="button"]', el => !!el.closest('form,[role="form"]') &&
         norm(el.getAttribute('aria-label') || el.innerText) === 'remover ' + norm(value));
       if (!chip) return false;
     }

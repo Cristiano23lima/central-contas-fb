@@ -523,7 +523,8 @@ test('depois de Postar: aviso do WhatsApp na frente do “Postando” segura o e
   assert.equal(publishState(text),'done');
 });
 
-function publishFlow(t,states,{dismiss=[],posted=true}={}) {
+function publishFlow(t,states,{dismiss=[],posted=true,appearAfter=0,posts=['Bom dia, Canadá!'],existing=[]}={}) {
+  let checks=0;
   t.mock.method(globalThis,'setTimeout',fn=>{fn();return 0;});
   let current=pageUrl;
   const steps=[];
@@ -534,7 +535,10 @@ function publishFlow(t,states,{dismiss=[],posted=true}={}) {
     async evaluate(fn,action){
       if(fn===pageRenders) return true;
       if(fn===inspectDocument) return {url:current,title:pageName,ready:true};
-      if(fn===pagePosts) return 0;
+      if(fn===pagePosts){
+        if(arguments[2]==null) return existing.includes(action)?1:0;
+        return posted && checks++>=appearAfter;
+      }
       if(fn===pageControl && action==='publish'){steps.push('Postar');return true;}
       if(fn===pageControl && action==='original'){steps.push('Postar original');return true;}
       // O aviso surge só depois de Postar.
@@ -552,7 +556,7 @@ function publishFlow(t,states,{dismiss=[],posted=true}={}) {
     }
   };
   const report=createReport();
-  const run=()=>warmPage(page,{page_category:'shopping',page_posts:['Bom dia, Canadá!']},report,
+  const run=()=>warmPage(page,{page_category:'shopping',page_posts:posts},report,
     {managed:true,admin:true,id:pageIdFb,name:pageName},async()=>steps.push('Central autorizou'));
   return {run,steps,report};
 }
@@ -637,7 +641,7 @@ test('aba sem desenho: o histórico avisa e a publicação segue pelo documento.
     async evaluate(fn,action){
       if(fn===pageRenders) return false;
       if(fn===inspectDocument) return {url:current,title:pageName,ready:true};
-      if(fn===pagePosts) return 0;
+      if(fn===pagePosts) return arguments[2]==null?0:true;
       if(fn===pageControl && action==='publish'){steps.push('Postar');return true;}
       return false;
     },
@@ -726,7 +730,7 @@ test('rascunho no editor é substituído e anotado. O diagnóstico traz o motivo
     async evaluate(fn,action){
       if(fn===pageRenders) return true;
       if(fn===inspectDocument) return {url:current,title:pageName,ready:true};
-      if(fn===pagePosts) return 0;
+      if(fn===pagePosts) return arguments[2]==null?0:true;
       if(fn===visibleControls) return 'endereço /post/create · janela: rótulo [Criar post]';
       if(fn===pageControl && action==='?publish') return 'botão Postar ausente ou repetido';
       return false;
@@ -895,4 +899,37 @@ test('editor em página inteira: a saudação “No que você está pensando, <P
   // A saudação nunca dispensa o perfil ativo confirmado na barra superior.
   banner.querySelectorAll=s=>s==='a[href]'?[node('Seu perfil',{href:pageLink('987654321')})]:[];
   assert.equal(pageControl('?editor',pageIdFb,pageName),'perfil ativo é outro');
+});
+
+// Dolphin, 21/12/2026: o feed da Página carrega os posts aos poucos e troca
+// por espaços vazios os que saem da tela. Na VPS, o post das 04:06 não
+// apareceu nos 15 s de espera, mas estava na Página.
+test('conferência rola a Página e a abre de novo uma vez antes de desistir',async t=>{
+  const late=publishFlow(t,['done'],{appearAfter:20});
+  await late.run();
+  const opened=late.report.serialize().filter(e=>e.message==='Conferir publicação na Página').length;
+  assert.equal(opened,2);
+  assert.ok(late.report.serialize().some(e=>e.message==='Publicação encontrada na Página'));
+  t.mock.restoreAll();
+  const never=publishFlow(t,['done'],{appearAfter:100});
+  // Sem pesquisa nem publicação confirmadas, a sessão termina com erro.
+  await assert.rejects(never.run(),/Nenhuma pesquisa ou publicação confirmada na Página/);
+  const rows=never.report.serialize();
+  assert.equal(rows.filter(e=>e.message==='Conferir publicação na Página').length,2);
+  assert.ok(rows.some(e=>e.message==='Publicação sem confirmação. Confira a Página antes de repetir.'));
+  assert.ok(!rows.some(e=>e.message==='Publicação encontrada na Página'));
+});
+
+test('texto que já aparece na Página não é repetido. Se todos aparecem, nada é publicado',async t=>{
+  const posts=['Exciting news coming soon. Follow us!','Something amazing is on the way.','Big things are coming! Stay tuned.'];
+  const fresh=publishFlow(t,['done'],{posts,existing:posts.slice(0,2)});
+  await fresh.run();
+  assert.ok(fresh.steps.includes('digitar Big things are coming! Stay tuned.'));
+  assert.ok(!fresh.steps.some(s=>s==='digitar '+posts[0]||s==='digitar '+posts[1]));
+  t.mock.restoreAll();
+  const all=publishFlow(t,['done'],{posts,existing:posts});
+  // Sem pesquisa confirmada e sem publicação, a sessão termina com erro.
+  await assert.rejects(all.run(),/Nenhuma pesquisa ou publicação confirmada na Página/);
+  assert.ok(all.report.serialize().some(e=>e.message==='Todos os textos do aquecimento já aparecem na Página. Publicação ignorada para não repetir.'));
+  assert.ok(!all.steps.some(s=>s.startsWith('digitar ')||s==='Postar'));
 });

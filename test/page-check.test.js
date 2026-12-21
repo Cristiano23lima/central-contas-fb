@@ -71,8 +71,9 @@ function browser({exists=true, actor=true, noName=false, noAdmin=false, noResult
       if(fn===creationGate) return gate;
       if(fn===adminPage) return !noAdmin;
       if(fn===pageControl) {calls.push(action);return action==='actor'?actor:post;}
-      // Contagem de posts com o texto antes de abrir o editor.
-      if(fn.name==='pagePosts') return 0;
+      // Contagem de posts com o texto antes de abrir o editor. Depois de
+      // Postar (com a contagem anterior), o post novo aparece na Página.
+      if(fn.name==='pagePosts') return arguments[2]==null?0:true;
       return [];
     },
     async waitForFunction(fn,opts,kind) {
@@ -698,4 +699,66 @@ test('bloqueia outra execução da mesma Página e revalida o plano antes de pub
   sql.prepare('UPDATE accounts SET page=?').run(url);
   await api('warmup/plans/1/pause',{});
   await assert.rejects(publish(),{status:409});
+});
+
+// FB-007, 21/12/2026: um cartão usa o nome de usuário no endereço
+// (/powerplataformacademiabr) e não tem ID. O menu “Suas Páginas” tem.
+test('cartão sem ID no endereço é conferido pelo ID do menu Suas Páginas',t=>{
+  const item=(innerText,index,href)=>({innerText,textContent:innerText,index,href,checkVisibility:()=>true,getClientRects:()=>[1],
+    getAttribute:()=>null,closest:s=>s.startsWith('main')?root:null,compareDocumentPosition(other){return other.index>index?4:2;}});
+  const title=item('Páginas que você gerencia',1);
+  const gato='100091595270661', academia='100084530496368';
+  const links=[item('Querido Gato',2,pageLink(gato)),item('Academia Microsoft',3,'https://www.facebook.com/academiamicrosoftbr')];
+  const buttons=[item('Criar post',4),item('Criar post',5)];
+  const menu=[item('Suas Páginas',0,'https://www.facebook.com/pages/?category=your_pages&ref=bookmarks'),
+    item('Querido Gato',1,'https://www.facebook.com/'+gato),item('Academia Microsoft',2,pageLink(academia))];
+  const nav={...item('Páginas',0),querySelectorAll:()=>menu};
+  const root={innerText:'Páginas que você gerencia',querySelectorAll:s=>s==='a[href]'?links:s.startsWith('button')?buttons:[]};
+  globalThis.document={querySelectorAll:s=>s.includes('span')?[title]:s.startsWith('nav')?[nav]:[]};
+  globalThis.location=new URL('https://www.facebook.com/pages/?category=your_pages');
+  t.after(()=>{delete globalThis.document;delete globalThis.location;});
+  // A Página nova ainda não existe: a lista está completa e sem o nome.
+  assert.deepEqual(managedList('Sarah MacDonald'),{matches:[],incomplete:false});
+  assert.equal(choosePage(managedList('Sarah MacDonald'),null),null);
+  // O nome no cartão sem ID não basta para adotar a Página.
+  assert.throws(()=>choosePage(managedList('Academia Microsoft'),null),/uma única/);
+  // Duas Páginas do menu com o nome do cartão: não dá para saber qual é.
+  menu.push(item('Academia Microsoft',3,pageLink('100084530496369')));
+  assert.equal(managedList('Sarah MacDonald'),false);
+  assert.deepEqual(managedList('Sarah MacDonald',true),{reason:'conflict'});
+  menu.pop();
+  // Cartão sem ID e sem Página correspondente no menu.
+  links[1].innerText=links[1].textContent='Outra Página';
+  assert.deepEqual(managedList('Sarah MacDonald',true),{reason:'conflict'});
+  // Todos os cartões sem ID no endereço.
+  links[1].innerText=links[1].textContent='Academia Microsoft';
+  links[0].href='https://www.facebook.com/queridogato';
+  assert.deepEqual(managedList('Sarah MacDonald'),{matches:[],incomplete:false});
+  menu.splice(1,1);
+  assert.deepEqual(managedList('Sarah MacDonald',true),{reason:'conflict'});
+});
+
+// FB-007 e FB-008, 21/12/2026: “Criar uma Página” fica fora do elemento do
+// formulário. A categoria adicionada continua obrigatória.
+test('botão Criar uma Página fora do formulário exige a categoria adicionada no formulário',t=>{
+  const form={};
+  const node=(innerText,label,inForm=true)=>({innerText,getAttribute:k=>k==='aria-label'?label:null,
+    getClientRects:()=>[1],checkVisibility:()=>true,closest:s=>s.startsWith('form')&&inForm?form:null});
+  const category='Compras e varejo';
+  const submit=node('Criar uma Página',null,false);
+  const buttons=[node(category),submit];
+  globalThis.document={querySelectorAll:()=>buttons};
+  globalThis.location=new URL('https://www.facebook.com/pages/creation/?ref_type=profile_switcher_unified_creation');
+  t.after(()=>{delete globalThis.document;delete globalThis.location;});
+  assert.equal(formControl('submit',category),false);
+  // “Remover <categoria>” fora do formulário, como na prévia, não vale.
+  buttons.push(node('','Remover '+category,false));
+  assert.equal(formControl('submit',category),false);
+  buttons.pop();
+  buttons.push(node('','Remover '+category));
+  assert.equal(formControl('submit',category),submit);
+  assert.equal(formControl('submit','Restaurante'),false);
+  // Dois marcadores iguais: a seleção é ambígua.
+  buttons.push(node('','Remover '+category));
+  assert.equal(formControl('submit',category),false);
 });
