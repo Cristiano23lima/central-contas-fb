@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import worker from '../src/index.js';
 import { expireStalledSessions } from '../src/warmup.js';
 import { fixture } from './helpers/operations-db.js';
+import { createReport } from '../agent/history.mjs';
+import { inspectDocument } from '../agent/navigation.mjs';
+import createBM, { businessId } from '../agent/routines/create-bm.mjs';
 
 async function setup(t, codes = ['FB-001']) {
   const {api,sql,env} = fixture();
@@ -136,4 +139,59 @@ test('token recusado pelo Dolphin aparece como erro de integração, não como s
   const {api}=await setup(t,[]);
   t.mock.method(globalThis,'fetch',async()=>Response.json({message:'Unauthenticated.'},{status:401}));
   await assert.rejects(api('integrations/dolphin',{token:'token-invalido-123'}),{status:502,message:/Unauthenticated/});
+});
+
+test('BM: só o ID numérico na URL confirma a criação',()=>{
+  assert.equal(businessId('https://business.facebook.com/latest/home?business_id=123456789012'),'123456789012');
+  for (const bad of ['https://business.facebook.com/overview','https://business.facebook.com/latest/home?business_id=abc',
+    'https://business.facebook.com/home?business_id=1&business_id=2','https://evil.example/?business_id=123456789',
+    'https://business.facebook.com.evil.org/?business_id=123456789','not a url']) assert.equal(businessId(bad),null);
+});
+
+function bmPage({finalUrl,button=true}) {
+  const calls=[];
+  let current='about:blank';
+  return {calls, url:()=>current,
+    async goto(url) { current=url; calls.push(url); return {status:()=>200,request:()=>({redirectChain:()=>[]}),url:()=>current}; },
+    async evaluate(fn) {
+      if (fn===inspectDocument) return {url:current,title:'Business',ready:true};
+      const source=String(fn);
+      if (/criar \(conta/.test(source)) { calls.push('abrir formulário'); return button; }
+      if (/enviar\|submit/.test(source)) { calls.push('enviar'); current=finalUrl; return true; }
+      return [];
+    },
+    async waitForSelector() { return {click:async()=>{}}; },
+    keyboard:{type:async()=>{}}
+  };
+}
+
+test('BM: envio sem ID não é registrado como criado. Sessões seguintes do plano não repetem o envio',async t=>{
+  t.mock.method(globalThis,'setTimeout',fn=>{fn();return 0;});
+  const plan={bm_name:'Agency',account_name:'Conta'};
+  const unconfirmed=createReport();
+  const page=bmPage({finalUrl:'https://business.facebook.com/overview'});
+  assert.equal(await createBM(page,plan,unconfirmed),null);
+  assert.ok(page.calls.includes('enviar'));
+  assert.ok(unconfirmed.serialize().some(e=>e.message==='BM submetido' && e.status==='attempt'));
+  assert.ok(unconfirmed.serialize().some(e=>/sem confirmação do ID/.test(e.message) && e.status==='unverified'));
+
+  const confirmed=bmPage({finalUrl:'https://business.facebook.com/latest/home?business_id=123456789012'});
+  assert.equal(await createBM(confirmed,plan,createReport()),'https://business.facebook.com/latest/home?business_id=123456789012');
+
+  const repeat=bmPage({finalUrl:'https://business.facebook.com/latest/home?business_id=123456789012'});
+  const skipped=createReport();
+  assert.equal(await createBM(repeat,{...plan,bm_attempted:true},skipped),null);
+  assert.deepEqual(repeat.calls,[]);
+  assert.match(skipped.serialize()[0].message,/já foi solicitado em uma sessão anterior/);
+});
+
+test('Central informa ao agente quando o BM já foi solicitado neste plano',async t=>{
+  const {api,sql,agent}=await setup(t);
+  await api('warmup/plans',{account_id:1});
+  sql.prepare("UPDATE warmup_plans SET status='running',phase='create_bm',day_current=7,started_at=1 WHERE id=1").run();
+  const next=async()=>(await agent('next')).plans[0];
+  assert.equal((await next()).bm_attempted,false);
+  sql.prepare("INSERT INTO warmup_sessions(plan_id,account_id,day,phase,started_at,activities) VALUES(1,1,7,'create_bm',5,?)")
+    .run(JSON.stringify([{message:'BM submetido',status:'attempt'}]));
+  assert.equal((await next()).bm_attempted,true);
 });

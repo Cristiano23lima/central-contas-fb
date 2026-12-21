@@ -328,6 +328,7 @@ function planPayload(plan) {
       page_category_label: getCategoryLabel(category, language),
       page_posts: plan.phase === 'warm_page' ? getPostTemplates(language,category) : undefined
     } : {}),
+    ...(plan.phase === 'create_bm' ? { bm_attempted: plan.bm_attempted === true } : {}),
     bm_name: plan.bm_name || plan.acct_bm_name,
     fb_email: plan.fb_email,
     page_url: plan.page,
@@ -351,6 +352,13 @@ async function canRepairPage(env, plan) {
 async function reservedBy(env, accountId, planId) {
   return !!await env.DB.prepare('SELECT 1 FROM settings WHERE key=? AND value=?')
     .bind('warmup_page_submit_' + accountId, String(planId)).first();
+}
+
+// Um envio anterior do formulário de BM, mesmo sem confirmação, pode ter
+// criado o BM. As sessões seguintes do plano não repetem a criação.
+async function bmAttempted(env, planId) {
+  return !!await env.DB.prepare(`SELECT 1 FROM warmup_sessions WHERE plan_id=? AND phase='create_bm'
+    AND (activities LIKE '%BM submetido%' OR activities LIKE '%BM criado:%')`).bind(planId).first();
 }
 
 async function agentNext(env, url, supportsPages) {
@@ -397,6 +405,7 @@ async function agentNext(env, url, supportsPages) {
 
     if (plan.phase === 'warm_page') plan.repair_page = await canRepairPage(env,plan);
     if (pagePhase(plan.phase)) plan.page_reserved = await reservedBy(env,plan.account_id,plan.id);
+    if (plan.phase === 'create_bm') plan.bm_attempted = await bmAttempted(env,plan.id);
     plans.push(planPayload(plan));
   }
 

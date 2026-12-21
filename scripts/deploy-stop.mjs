@@ -22,7 +22,15 @@ const pageRoutines = {
     'dec8f3c76de38a26b92bbe828f158dcab657ec3ca6adddf1f09e02c11deffa59',
     '7ecd2748b39d870fa5ec57f294e3b6bb85a41d967069c32dea870352ce62f297',
     '5ee01bc9197b6f7024947b44a167efaf07accc13974b6156dde602d34aab1410',
-    '0b108662879468a95b66dbfdf38909cc4f9538a9df2cb760c84f8ea96537510e'
+    '0b108662879468a95b66dbfdf38909cc4f9538a9df2cb760c84f8ea96537510e',
+    // Antes da recusa de Página pré-existente (commit 5815b34).
+    '91b5c6bd9b994edb1fb57755f7bba2b81818e910644ea3dc9185007f1fddbc60'
+  ],
+  // Versões de 868521f e de 5815b34. A nova exige o ID do BM na URL e não
+  // repete o envio. Usa navigation.mjs, atualizado no mesmo pacote.
+  'agent/routines/create-bm.mjs': [
+    '2e5828559b2e6a1a6cb68dedeb4ca0ab62b443b09fda402b3869003c0bf82ac2',
+    '94faf73837af3cbd362e7fcec8ff55d11e1d2c7e7fee26d35b6d3520809f27ef'
   ]
 };
 const pageFiles = Object.entries(pageRoutines).map(([file,known])=>({

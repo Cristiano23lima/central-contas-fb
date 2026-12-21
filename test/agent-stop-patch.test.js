@@ -285,6 +285,7 @@ test('agente individual 468ed8536a16 migra sem importar nem sobrescrever a rotin
     ['agent/navigation.mjs',navigation],
     ['agent/routines/browse.mjs',browse],
     ['agent/routines/create-page.mjs',execFileSync('git',['show','868521f:agent/routines/create-page.mjs'])],
+    ['agent/routines/create-bm.mjs',execFileSync('git',['show','868521f:agent/routines/create-bm.mjs'])],
     [pageOriginal,custom],
     ['agent/history.mjs',readFileSync('agent/history.mjs')]
   ]);

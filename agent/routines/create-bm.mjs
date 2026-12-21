@@ -1,10 +1,26 @@
-import { delay, rand, humanType, safeGoto, sleep } from '../human.mjs';
+import { delay, rand, sleep } from '../human.mjs';
+import { visitPage } from '../navigation.mjs';
+
+// Estar em business.facebook.com não comprova nada. Só o ID numérico do
+// Business Manager na URL final confirma a criação.
+export function businessId(value) {
+  let url;
+  try { url = new URL(value); } catch { return null; }
+  if (url.origin !== 'https://business.facebook.com' || url.username || url.password) return null;
+  const ids = url.searchParams.getAll('business_id');
+  return ids.length === 1 && /^[1-9]\d{4,19}$/.test(ids[0]) ? ids[0] : null;
+}
 
 export default async function createBM(page, plan, report) {
+  // Um envio anterior, mesmo sem confirmação, pode ter criado o BM.
+  if (plan.bm_attempted === true) {
+    report.push('O BM já foi solicitado em uma sessão anterior deste plano. Confira o Business Manager no Dolphin antes de criar outro.', 'unverified');
+    return null;
+  }
   const name = plan.bm_name || plan.account_name || 'Business Manager';
   report.push(`Criando BM: ${name}`);
 
-  if (!(await safeGoto(page, 'https://business.facebook.com/overview', report, 'Visão geral do BM', 8000))) {
+  if (!(await visitPage(page, 'https://business.facebook.com/overview', report, 'Visão geral do BM', 8000))) {
     return null;
   }
 
@@ -69,13 +85,14 @@ export default async function createBM(page, plan, report) {
     });
 
     if (submitted) {
-      report.push('BM submetido');
+      report.push('BM submetido', 'attempt');
       await sleep(rand(5000, 10000));
       const url = page.url();
-      if (url.includes('business.facebook.com')) {
+      if (businessId(url)) {
         report.push(`BM URL: ${url}`);
         return url;
       }
+      report.push('BM enviado sem confirmação do ID. Confira o Business Manager no Dolphin antes de tentar de novo.', 'unverified');
     } else {
       report.push('Botão de submit do BM não encontrado');
     }
