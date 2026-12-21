@@ -1,5 +1,5 @@
 import { inspectDocument, visitPage } from '../navigation.mjs';
-import { adminPage, pageId, pageLink, pageRenderWait } from './create-page.mjs';
+import { adminPage, ensureRendering, enter, pageId, pageLink, pageRenderWait, press, write } from './create-page.mjs';
 
 // Executada no documento. Exclua o feed, a busca global e comentários.
 // Revalide a identidade da Página no editor antes de publicar.
@@ -219,7 +219,12 @@ const missing = step => Error('Controle da Página ausente: ' + step);
 // O diagnóstico nunca interrompe nem muda o resultado da sessão.
 async function describe(page, report, error, name) {
   const step = /^Controle da Página ausente: (\w+)$/.exec(error?.message || '')?.[1];
-  if (!steps[step]) return;
+  if (!steps[step]) {
+    // Qualquer outra falha também fica no histórico com o motivo real.
+    const detail = String(error?.message || error || '').replace(/\s+/g,' ').trim().slice(0,240);
+    if (detail) report.push('Detalhe técnico: ' + detail, 'diagnostic');
+    return;
+  }
   try {
     const seen = await page.evaluate(visibleControls,name);
     if (typeof seen === 'string' && seen) report.push(steps[step] + ' não apareceu. Na tela: ' + seen, 'diagnostic');
@@ -277,17 +282,17 @@ async function element(page,action,proof,timeout=5000) {
 }
 
 async function search(page, proof, term, report) {
-  await (await control(page,'search',proof,report)).click();
+  await press(page,await control(page,'search',proof,report));
   let field;
   try {
     field = await element(page,'query',proof);
   } catch {
     // O botão era o menu da Página. A pesquisa é um item dele.
-    await (await element(page,'searchmenu',proof)).click();
+    await press(page,await element(page,'searchmenu',proof));
     field = await element(page,'query',proof);
   }
-  await field.type(term);
-  await field.press('Enter');
+  await write(page,field,term);
+  await enter(page,field);
   try {
     await page.waitForFunction(pageControl,{timeout:6500},'results',proof.id,proof.name,term,proof.selfId);
   } catch (cause) {
@@ -350,9 +355,9 @@ async function publishing(page,proof,text,report,timeout) {
 async function post(page,proof,text,report,authorize) {
   // Contar antes de abrir o editor, que pode sair do endereço da Página.
   const before = await page.evaluate(pagePosts,text,null);
-  await (await control(page,'post',proof,report)).click();
+  await press(page,await control(page,'post',proof,report));
   const editor = await element(page,'editor',proof,15000);
-  await editor.type(text);
+  await write(page,editor,text);
   await authorize();
   if (!await page.evaluate(pageControl,'publish',proof.id,proof.name,text,proof.selfId)) throw missing('publish');
   report.push('Clique em Publicar', 'attempt');
@@ -382,6 +387,9 @@ export default async function warmPage(page,plan,report,proof,authorize) {
     throw Error('Página não confirmada. Nenhuma ação foi executada.');
   }
   const actor = await confirmActor(page,proof);
+  if (!await ensureRendering(page)) {
+    report.push('A aba do Dolphin não está sendo exibida. Cliques e digitação feitos pelo documento.', 'diagnostic');
+  }
   const term = plan.page_category_label || plan.page_category || proof.name;
   let activity;
   try {

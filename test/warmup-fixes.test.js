@@ -7,7 +7,7 @@ import { createReport } from '../agent/history.mjs';
 import { inspectDocument } from '../agent/navigation.mjs';
 import createBM, { businessId } from '../agent/routines/create-bm.mjs';
 import warmPage, { pageControl, pagePosts, publishState, visibleControls } from '../agent/routines/warm-page.mjs';
-import { pageLink } from '../agent/routines/create-page.mjs';
+import { enter, ensureRendering, pageLink, pageRenders, press, write } from '../agent/routines/create-page.mjs';
 
 async function setup(t, codes = ['FB-001']) {
   const {api,sql,env} = fixture();
@@ -338,6 +338,7 @@ test('Página: quando a pesquisa e a caixa de publicação não aparecem, o hist
   const page={url:()=>current,
     async goto(url){current=url;return {status:()=>200,request:()=>({redirectChain:()=>[]}),url:()=>current};},
     async evaluate(fn){
+      if(fn===pageRenders) return true;
       if(fn===inspectDocument) return {url:current,title:pageName,ready:true};
       if(fn===visibleControls) return 'página [Editar | No que você está pensando?]';
       return false;
@@ -368,7 +369,8 @@ test('Página: pesquisa pelo menu conta como atividade da sessão, sem publicar'
     type:async text=>steps.push('digitar '+text),press:async()=>{}});
   const page={url:()=>current,
     async goto(url){current=url;return {status:()=>200,request:()=>({redirectChain:()=>[]}),url:()=>current};},
-    async evaluate(fn){ if(fn===inspectDocument) return {url:current,title:pageName,ready:true}; return false; },
+    async evaluate(fn){
+      if(fn===pageRenders) return true; if(fn===inspectDocument) return {url:current,title:pageName,ready:true}; return false; },
     async waitForFunction(fn,opts,kind){
       if(fn===pageControl && kind==='identify') return {jsonValue:async()=>'direct',dispose:async()=>{}};
       if(fn===pageControl && kind==='query' && menuOpen && !steps.includes('clicar searchmenu')) throw Error('timeout');
@@ -481,6 +483,7 @@ function publishFlow(t,states,{dismiss=[],posted=true}={}) {
   const page={url:()=>current,
     async goto(url){current=url;steps.push('abrir Página');return {status:()=>200,request:()=>({redirectChain:()=>[]}),url:()=>current};},
     async evaluate(fn,action){
+      if(fn===pageRenders) return true;
       if(fn===inspectDocument) return {url:current,title:pageName,ready:true};
       if(fn===pagePosts) return 0;
       if(fn===pageControl && action==='publish'){steps.push('Postar');return true;}
@@ -534,4 +537,76 @@ test('envio sem conclusão ou post que não aparece na Página não contam como 
     assert.equal(rows.some(e=>e.status==='diagnostic' && /^Conclusão da publicação não apareceu/.test(e.message)),diagnostic);
     assert.equal(steps.at(-1)==='abrir Página',!diagnostic);
   }
+});
+
+test('aba atrás ou janela minimizada: traz à frente, restaura a janela e confere o desenho antes de clicar',async()=>{
+  const sent=[];
+  let renders=false;
+  const page={bringToFront:async()=>sent.push('frente'),
+    createCDPSession:async()=>({send:async(method,params)=>{sent.push(method+(params?' '+params.bounds.windowState:''));
+      return method==='Browser.getWindowForTarget'?{windowId:7,bounds:{windowState:'minimized'}}:{};},detach:async()=>{}}),
+    evaluate:async fn=>fn===pageRenders?renders:null};
+  assert.equal(await ensureRendering(page),false);
+  assert.deepEqual(sent,['frente','Browser.getWindowForTarget','Browser.setWindowBounds normal']);
+  renders=true;
+  assert.equal(await ensureRendering(page),true);
+  // Navegador simulado sem esses recursos não interrompe a sessão.
+  assert.equal(await ensureRendering({evaluate:async()=>{throw Error('fechado');}}),false);
+});
+
+test('sem desenho, clique, texto e Enter vão pelo documento, sem comandos reais que ficariam presos',async t=>{
+  const page={evaluate:async()=>false};
+  const real=[];
+  const node={focused:false,clicked:0,value:'',scrollIntoView(){},click(){this.clicked++;},focus(){this.focused=true;},
+    select(){this.value='';},dispatchEvent:e=>{real.push(e.type);return true;},form:{requestSubmit:()=>real.push('submit')}};
+  const el={click:async()=>real.push('click real'),type:async()=>real.push('type real'),press:async()=>real.push('press real'),
+    evaluate:async(fn,...args)=>fn(node,...args)};
+  globalThis.document={execCommand:(cmd,ui,value)=>{if(cmd==='insertText')node.value+=value;return true;}};
+  globalThis.KeyboardEvent=class { constructor(type,init){this.type=type;Object.assign(this,init);} };
+  t.after(()=>{delete globalThis.document;delete globalThis.KeyboardEvent;});
+  await press(page,el);
+  await write(page,el,'Sarah MacDonald',{replace:true});
+  await enter(page,el);
+  assert.equal(node.clicked,1);
+  assert.equal(node.focused,true);
+  assert.equal(node.value,'Sarah MacDonald');
+  assert.deepEqual(real,['keydown','keyup','submit']);
+});
+
+test('aba sem desenho: o histórico avisa e a publicação segue pelo documento. Falha técnica fica com o motivo',async t=>{
+  t.mock.method(globalThis,'setTimeout',fn=>{fn();return 0;});
+  let current=pageUrl;
+  const steps=[];
+  const states=['done'];
+  const node={scrollIntoView(){},click(){steps.push('clique no documento');current=composerUrl;},focus(){},select(){}};
+  const handle={click:async()=>{throw Error('não deve haver clique real');},type:async()=>{throw Error('não deve haver digitação real');},
+    evaluate:async(fn,...args)=>fn(node,...args)};
+  globalThis.document={execCommand:(cmd,ui,value)=>{if(cmd==='insertText')steps.push('texto '+value);return true;}};
+  t.after(()=>{delete globalThis.document;});
+  const page={url:()=>current,
+    async goto(url){current=url;return {status:()=>200,request:()=>({redirectChain:()=>[]}),url:()=>current};},
+    async evaluate(fn,action){
+      if(fn===pageRenders) return false;
+      if(fn===inspectDocument) return {url:current,title:pageName,ready:true};
+      if(fn===pagePosts) return 0;
+      if(fn===pageControl && action==='publish'){steps.push('Postar');return true;}
+      return false;
+    },
+    async waitForFunction(fn,opts,kind){
+      if(fn===pageControl && kind==='identify') return {jsonValue:async()=>'direct',dispose:async()=>{}};
+      if(fn===pageControl && kind==='search') return {asElement:()=>({...handle,evaluate:async()=>{throw Error('Runtime.callFunctionOn timed out. Increase the protocolTimeout setting in launch/connect calls for a higher timeout if needed.');}})};
+      if(fn===pageControl) return {asElement:()=>handle};
+      if(fn===publishState) return {jsonValue:async()=>states.shift(),dispose:async()=>{}};
+      return {dispose:async()=>{}};
+    }
+  };
+  const report=createReport();
+  const result=await warmPage(page,{page_category:'shopping',page_posts:['Bom dia, Canadá!']},report,
+    {managed:true,admin:true,id:pageIdFb,name:pageName},async()=>{});
+  assert.equal(result,'publication');
+  assert.deepEqual(steps,['clique no documento','texto Bom dia, Canadá!','Postar']);
+  const rows=report.serialize();
+  assert.ok(rows.some(e=>e.status==='diagnostic' && /^A aba do Dolphin não está sendo exibida/.test(e.message)));
+  assert.ok(rows.some(e=>e.status==='diagnostic' && /^Detalhe técnico: Runtime\.callFunctionOn timed out/.test(e.message)));
+  assert.ok(rows.some(e=>e.message==='Publicação encontrada na Página' && e.status==='confirmed'));
 });

@@ -24,7 +24,9 @@ const pageRoutines = {
     '5ee01bc9197b6f7024947b44a167efaf07accc13974b6156dde602d34aab1410',
     '0b108662879468a95b66dbfdf38909cc4f9538a9df2cb760c84f8ea96537510e',
     // Antes da recusa de Página pré-existente (commit 5815b34).
-    '91b5c6bd9b994edb1fb57755f7bba2b81818e910644ea3dc9185007f1fddbc60'
+    '91b5c6bd9b994edb1fb57755f7bba2b81818e910644ea3dc9185007f1fddbc60',
+    // Com a recusa, antes da proteção contra aba sem desenho (commit 64f55b7).
+    '53e54d26f043f0a9be3f664fd4c82f4b89eddd346aec512ada7d446c785281c7'
   ],
   // Versões de 868521f e de 5815b34. A nova exige o ID do BM na URL e não
   // repete o envio. Usa navigation.mjs, atualizado no mesmo pacote.

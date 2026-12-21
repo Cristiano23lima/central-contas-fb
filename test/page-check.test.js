@@ -64,6 +64,8 @@ function browser({exists=true, actor=true, noName=false, noAdmin=false, noResult
       return {status:()=>200,request:()=>({redirectChain:()=>[]}),url:()=>current};
     },
     async evaluate(fn,action) {
+      // A aba está visível: clique e digitação reais.
+      if(fn.name==='pageRenders') return true;
       if(fn===inspectDocument) return {url:current,title:'Teste',ready:true,...documents.shift()};
       if(fn===managedList) return {reason:reads.shift()};
       if(fn===creationGate) return gate;

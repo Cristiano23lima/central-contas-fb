@@ -3,6 +3,66 @@ import { PageContentTimeout, visitPage } from '../navigation.mjs';
 const listUrl = 'https://www.facebook.com/pages/?category=your_pages';
 const createUrl = 'https://www.facebook.com/pages/creation/';
 export const pageRenderWait = { contentTimeout: 6000 };
+
+// Executada no documento. A aba só desenha quadros quando está visível.
+export function pageRenders() {
+  return new Promise(resolve => {
+    if (document.visibilityState !== 'visible') return resolve(false);
+    const timer = setTimeout(() => resolve(false), 1500);
+    requestAnimationFrame(() => { clearTimeout(timer); resolve(true); });
+  });
+}
+
+// Clique e digitação reais do Puppeteer esperam a aba desenhar. Com a aba
+// atrás de outra ou a janela minimizada, o comando fica preso até expirar
+// (45 s) e nada acontece. Traga a aba à frente e confira antes de agir.
+export async function ensureRendering(page) {
+  await Promise.resolve().then(() => page.bringToFront()).catch(() => {});
+  try {
+    const cdp = await page.createCDPSession();
+    try {
+      const { windowId, bounds } = await cdp.send('Browser.getWindowForTarget');
+      if (bounds?.windowState === 'minimized') {
+        await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
+      }
+    } finally {
+      await cdp.detach().catch(() => {});
+    }
+  } catch { /* Navegador sem acesso às janelas. */ }
+  return await Promise.resolve().then(() => page.evaluate(pageRenders)).catch(() => false) === true;
+}
+
+// Sem desenho, o clique e o texto vão pelo próprio documento, que não
+// depende de quadros. O texto entra como digitação do navegador.
+export async function press(page, el) {
+  if (await ensureRendering(page)) return el.click();
+  await el.evaluate(node => { node.scrollIntoView({ block: 'center' }); node.click(); });
+}
+
+export async function write(page, el, text, { replace = false } = {}) {
+  if (await ensureRendering(page)) {
+    if (replace) await el.click({ clickCount: 3 });
+    return el.type(text);
+  }
+  await el.evaluate((node, value, clear) => {
+    node.focus();
+    if (clear) {
+      if (typeof node.select === 'function') node.select();
+      else document.execCommand('selectAll');
+    }
+    document.execCommand('insertText', false, value);
+  }, text, replace);
+}
+
+export async function enter(page, el) {
+  if (await ensureRendering(page)) return el.press('Enter');
+  await el.evaluate(node => {
+    const key = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+    const go = node.dispatchEvent(new KeyboardEvent('keydown', key));
+    node.dispatchEvent(new KeyboardEvent('keyup', key));
+    if (go) node.form?.requestSubmit?.();
+  });
+}
 const clean = text => typeof text === 'string' ? text.normalize('NFC').trim().replace(/\s+/g, ' ') : '';
 export const sameName = (a,b) => !!clean(a) && clean(a).toLowerCase() === clean(b).toLowerCase();
 
@@ -195,15 +255,13 @@ async function control(page,kind,label,value) {
 
 export async function fillForm(page, name, category) {
   const field = await control(page,'name','o campo de nome');
-  await field.click({clickCount:3});
-  await field.type(name);
+  await write(page,field,name,{replace:true});
   const read = el => el.value ?? el.innerText;
   if (!sameName(await field.evaluate(read),name)) throw Error('O nome preenchido não corresponde ao nome da Página.');
   const cat = await control(page,'category','o campo de categoria');
-  await cat.click({clickCount:3});
-  await cat.type(category);
+  await write(page,cat,category,{replace:true});
   const option = await control(page,'option','a categoria exata "' + category + '"',category);
-  await option.click();
+  await press(page,option);
   const submit = await control(page,'submit','a categoria selecionada e o botão habilitado de criar Página',category);
   if (!sameName(await field.evaluate(read),name)) throw Error('O nome da Página mudou durante o preenchimento.');
   return submit;
@@ -333,12 +391,15 @@ export default async function createPage(page, plan, report, authorize) {
     const category = clean(plan.page_category_label || plan.page_category);
     if (!category) throw Error('Informe a categoria da Página ou vincule uma Página já existente.');
     const loaded = await visitPage(page,createUrl,report,'Formulário de criação de Página',1500,pageRenderWait);
+    if (!await ensureRendering(page)) {
+      report.push('A aba do Dolphin não está sendo exibida. Cliques e digitação feitos pelo documento.', 'diagnostic');
+    }
     await checkCreationGate(page);
     if (!loaded) throw Error('Formulário de criação indisponível. Confira o destino no Dolphin.');
     const submit = await fillForm(page,name,category);
     await authorize('reserve', {name});
     report.push('Envio do formulário de criação de Página solicitado.', 'attempt');
-    await submit.click();
+    await press(page,submit);
     // O clique e a saída do formulário não comprovam criação. Reconsulte a lista
     // em outra abertura, inclusive quando a resposta do formulário for incerta.
     await page.waitForFunction(() => !location.pathname.startsWith('/pages/creation') ||
