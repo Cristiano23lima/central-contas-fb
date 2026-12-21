@@ -489,7 +489,8 @@ function openEdit(trigger) {
   S.modal = { mode: 'edit', id: a.id, form: f, err: '', saving: false, proxyCheck:0,
     hasFb: !!a.has_fb_pass, hasAds: !!a.has_tt_ads_pass, hasMail: !!a.has_mail_pass, dolphinId:a.dolphin_profile_id };
   render();
-  if (trigger?.dataset?.focus==='proxy') app.querySelector('[data-k="f-proxy"]')?.focus();
+  const focus = trigger?.dataset?.focus;
+  if (focus) app.querySelector(`[data-k="f-${focus}"]`)?.focus();
   else focusFirstField();
 }
 
@@ -585,7 +586,9 @@ async function saveForm() {
     render();
     if (d.dolphin_error) toast(`Salvo na Central. ${d.dolphin_error}`);
     else if (body.proxy || body.clear_proxy) {
-      if (d.account.adspower_profile_id) toast('Proxy salvo na Central. Atualize também o perfil no AdsPower.');
+      if (d.account.adspower_profile_id) toast(body.clear_proxy ? 'Proxy removido da Central. O perfil no AdsPower continua com o proxy atual.'
+        : d.account.platform==='tiktok' ? 'Proxy salvo na Central. Atualize também o perfil no AdsPower.'
+        : 'Proxy salvo. O agente coloca no AdsPower antes da próxima sessão de aquecimento.');
       else if (!d.account.dolphin_profile_id) toast('Cadastro salvo apenas na Central. Nenhum perfil do Dolphin vinculado.');
       else toast(body.clear_proxy?'Proxy removido no Dolphin':'Proxy salvo no Dolphin');
     }
@@ -881,7 +884,8 @@ function renderDrawer(now) {
         : '<span class="muted">Sem perfil</span>'}</dd>
       <dt>AdsPower</dt><dd>${a.adspower_profile_id
         ? `<span class="good">Perfil ${esc(a.adspower_profile_id)}</span>`
-        : '<span class="muted">Sem perfil</span>'}</dd>
+        : '<span class="muted">Sem perfil</span>'}
+        <button class="lnk blue" type="button" data-act="edit" data-focus="adspower_profile_id">${a.adspower_profile_id ? 'Alterar perfil' : 'Adicionar perfil'}</button></dd>
       <dt>Telefone</dt><dd>${esc(a.phone || '—')}</dd>
       <dt>2FA</dt><dd><span class="${a.twofa ? '' : 'late'}">${a.twofa ? 'Ativo' : 'Pendente'}</span></dd>
       <dt>Verificada</dt><dd><span class="${isLate(a, now) ? 'late' : ''}">${esc(ago(a.last_check || a.created_at))} · ${fmtDT(a.last_check || a.created_at)}</span></dd>
@@ -1822,7 +1826,7 @@ function renderModal() {
     ${field('proxy',hasProxy?'Proxy · configurado':'Proxy',{type:'password',secret:true,disabled:m.form.clear_proxy,ph:hasProxy?'Em branco mantém o atual':'Endereço do proxy (opcional)'})}
     ${field('owner', 'Responsável', { list: 'dl-owner' })}
     <p class="form-err" id="proxy-error" role="alert" ${m.proxyError?'':'hidden'}>${esc(m.proxyError)}</p>
-    <span class="hint" id="proxy-hint">Use host:porta ou host:porta:usuário:senha. Cada combinação de endereço e porta é exclusiva de uma conta.</span>
+    <span class="hint" id="proxy-hint">Use host:porta ou host:porta:usuário:senha para HTTP, e socks5://host:porta:usuário:senha para SOCKS5. Cada combinação de endereço e porta é exclusiva de uma conta.</span>
     ${hasProxy?`<label class="check full"><input type="checkbox" data-f="clear_proxy" ${m.form.clear_proxy?'checked':''}>Remover proxy</label>`:''}
     ${tt && m.dolphinId ? `<label class="fld">Perfil do navegador<input class="in" value="Dolphin · ${esc(m.dolphinId)}" readonly></label>` :
       field('browser_profile','Perfil do navegador',{ph:tt?'Referência manual (opcional)':'Ex.: Perfil isolado #125'})}

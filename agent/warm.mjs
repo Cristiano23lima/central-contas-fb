@@ -126,17 +126,67 @@ export function adsPowerApi(path, body, request = adsPowerRequest) {
   return call;
 }
 
+// A recusa do AdsPower pode citar o proxy. Nada dele vai para o histórico nem
+// para o log da VPS.
+function withoutProxy(ads, proxy) {
+  const values = [proxy?.host, proxy?.login, proxy?.password].filter(value => value?.length > 2);
+  return async (path, body) => {
+    try { return await ads(path, body); } catch (e) {
+      const message = values.reduce((text, value) => text.replaceAll(value, '…'), e.message);
+      throw message === e.message ? e : new Error(message);
+    }
+  };
+}
+
+// Uma conta nunca abre com o IP da VPS. O proxy salvo na Central vale sobre o
+// do AdsPower e entra no perfil antes da abertura. Devolve se houve troca.
+async function prepareProxy(id, proxy, ads) {
+  const read = async () => {
+    const { data } = await ads('/api/v2/browser-profile/list', { profile_id: [id] });
+    const found = data?.list?.find(row => row.profile_id === id);
+    if (!found) throw new Error('Perfil não encontrado no AdsPower. Confira o ID do perfil na Central.');
+    return found;
+  };
+  const found = await read();
+  const current = found.user_proxy_config;
+  if (!proxy) {
+    // Um proxy da lista do AdsPower pode aparecer só pelo número dele.
+    const listed = !['', '0'].includes(String(found.fbcc_proxy_acc_id ?? ''));
+    const provider = !['', 'no_proxy', 'other'].includes(current?.proxy_soft || '');
+    if (current?.proxy_host || listed || provider) return false;
+    throw new Error('Perfil sem proxy no AdsPower. Salve o proxy desta conta na Central antes de retomar.');
+  }
+  const wanted = {
+    proxy_soft: 'other', proxy_type: proxy.type, proxy_host: proxy.host, proxy_port: String(proxy.port),
+    proxy_user: proxy.login || '', proxy_password: proxy.password || ''
+  };
+  // Só o endereço vem sempre. Compare os outros campos quando vierem.
+  const address = config => [config?.proxy_type ?? wanted.proxy_type, config?.proxy_host, config?.proxy_port].join(' ').toLowerCase();
+  const same = (config, ...fields) => address(config) === address(wanted) &&
+    fields.every(field => config[field] == null || String(config[field]) === wanted[field]);
+  if (same(current, 'proxy_user', 'proxy_password')) return false;
+  // A rota nova exige a configuração inteira do navegador. Esta troca só o proxy.
+  await ads('/api/v1/user/update', { user_id: id, user_proxy_config: wanted });
+  // A senha pode voltar escondida. Confira o endereço e o usuário.
+  if (!same((await read()).user_proxy_config, 'proxy_user')) {
+    throw new Error('O AdsPower não gravou o proxy salvo na Central. Confira o perfil no AdsPower antes de retomar.');
+  }
+  return true;
+}
+
 // "opened" indica um perfil que precisa ser fechado, mesmo se a conexão falhar.
 export async function openBrowserProfile(plan, local = dolphinApi, ads = adsPowerApi) {
   const profile = browserProfile(plan);
   if (!profile.id) throw new Error(`Conta sem perfil no ${profile.name}. Vincule o perfil na Central.`);
   if (profile.provider === 'adspower') {
+    const request = withoutProxy(ads, plan.proxy);
+    const note = await prepareProxy(profile.id, plan.proxy, request) ? 'Proxy salvo na Central colocado no AdsPower antes da abertura.' : null;
     // Sem a página de teste do proxy e sem as abas da sessão anterior.
-    const { data } = await ads('/api/v2/browser-profile/start', {
+    const { data } = await request('/api/v2/browser-profile/start', {
       profile_id: profile.id, last_opened_tabs: '0', proxy_detection: '0'
     });
     const ws = data?.ws?.puppeteer;
-    return { ...profile, opened: true, ws: /^wss?:\/\/(127\.0\.0\.1|localhost)[:/]/.test(ws || '') ? ws : null };
+    return { ...profile, opened: true, note, ws: /^wss?:\/\/(127\.0\.0\.1|localhost)[:/]/.test(ws || '') ? ws : null };
   }
   const data = await local('GET', `/browser_profiles/${profile.id}/start?automation=1`);
   const { port, wsEndpoint } = data?.automation || {};
@@ -221,6 +271,7 @@ async function runSession(plan) {
   try {
     const start = await openBrowserProfile(plan);
     opened = start.opened;
+    if (start.note) report.push(start.note);
     if (!opened || !start.ws) throw new Error(`Abertura sem endereço de automação. Confira o perfil no ${start.name}.`);
     const wsUrl = start.ws;
 

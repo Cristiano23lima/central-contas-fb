@@ -1,4 +1,5 @@
 import { encryptSecret, decryptSecret } from './crypto.js';
+import { buildProxy } from './dolphin.js';
 import { legacyPageName, pageId, pageLink, sameName } from '../agent/routines/create-page.mjs';
 import { getCategoryLabel, getCategoryLabels, getPostTemplates } from '../agent/content.mjs';
 
@@ -319,6 +320,7 @@ function planPayload(plan) {
     dolphin_profile_id: plan.browser_provider === 'adspower' ? null : plan.dolphin_profile_id,
     browser_provider: plan.browser_provider,
     browser_profile_id: plan.browser_profile_id,
+    ...(plan.browser_provider === 'adspower' ? { proxy: plan.proxy } : {}),
     phase: plan.phase,
     day_current: plan.day_current,
     day_total: plan.day_total,
@@ -370,6 +372,16 @@ async function bmAttempted(env, planId) {
     AND (activities LIKE '%BM submetido%' OR activities LIKE '%BM criado:%')`).bind(planId).first();
 }
 
+// A API do AdsPower só responde na máquina do agente. É ele quem coloca no
+// perfil o proxy salvo aqui. Devolve null sem proxy e undefined se não servir.
+async function savedProxy(env, plan) {
+  if (!plan.proxy_enc && !plan.legacy_proxy?.trim()) return null;
+  const raw = plan.proxy_enc ? await decryptSecret(env, plan.proxy_enc, 'proxy').catch(() => null) : plan.legacy_proxy;
+  const proxy = buildProxy(raw);
+  const type = proxy?.type === 'socks' ? 'socks5' : proxy?.type;
+  return ['http', 'https', 'socks5'].includes(type) ? { ...proxy, type } : undefined;
+}
+
 async function agentNext(env, url, supportsPages) {
   const now = Date.now();
   const limit = Math.max(1, Math.min(10, Number(url.searchParams.get('limit')) || 1));
@@ -378,7 +390,8 @@ async function agentNext(env, url, supportsPages) {
     `SELECT p.*, a.code, a.name AS account_name, a.dolphin_profile_id,
             ${profileOf('a')} AS browser_profile_id, ${providerOf('a')} AS browser_provider,
             a.page_name AS acct_page_name, a.page_category AS acct_page_category,
-            a.bm_name AS acct_bm_name, a.fb_email, a.page, a.language
+            a.bm_name AS acct_bm_name, a.fb_email, a.page, a.language,
+            a.proxy_enc, a.proxy AS legacy_proxy
      FROM warmup_plans p
      JOIN accounts a ON a.id = p.account_id
      WHERE a.platform = 'facebook' AND p.status IN ('pending', 'running')
@@ -392,18 +405,27 @@ async function agentNext(env, url, supportsPages) {
      LIMIT ?`
   ).bind(Number(supportsPages), now, limit + 5).all();
 
+  const fail = (plan, error) => env.DB.prepare(`UPDATE warmup_plans SET status = 'failed', error = ?,
+    finished_at = ? WHERE id = ? AND status IN ('pending','running')`).bind(error, now, plan.id).run();
   const plans = [];
   for (const plan of rows) {
     if (plans.length >= limit) break;
 
     if (!plan.browser_profile_id) {
-      await env.DB.prepare(`UPDATE warmup_plans SET status = 'failed', error = 'Conta sem perfil no AdsPower ou no Dolphin',
-        finished_at = ? WHERE id = ? AND status IN ('pending','running')`).bind(now, plan.id).run();
+      await fail(plan, 'Conta sem perfil no AdsPower ou no Dolphin');
       continue;
     }
 
     // O dia do plano só avança no registro da última sessão concluída daquele dia.
     if (plan.sessions_today >= plan.sessions_per_day) continue;
+
+    if (plan.browser_provider === 'adspower') {
+      plan.proxy = await savedProxy(env, plan);
+      if (plan.proxy === undefined) {
+        await fail(plan, 'O proxy salvo na Central não serve para o AdsPower. Salve o proxy desta conta de novo, em HTTP ou SOCKS5, antes de retomar.');
+        continue;
+      }
+    }
 
     if (plan.status === 'pending' || !plan.started_at) {
       plan.day_current ||= 1;
