@@ -25,6 +25,9 @@ const run = (bin, args, options = {}) => {
 };
 const base = path => execFileSync('git', ['show', '868521f:' + path]);
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+// Commit do warm.mjs publicado por último na VPS. Ao publicar uma nova versão
+// do agente, troque pelo commit dela antes da alteração seguinte.
+const releasedAgent = '5815b34';
 // Also accept the LF-normalized files installed by the first history release.
 const previous = {
   'agent/history.mjs': '8828d497550599d1932371caee7f614bc5b865374de7039f2dc2861be9ca78a1',
@@ -88,7 +91,7 @@ if (['--deploy','--worker','--dry-run','--fix-warmup'].includes(mode)) {
   run(process.execPath,[...args,'--dry-run']);
   if (mode !== '--dry-run') {
     run(process.execPath,[wrangler,'d1','execute','DB','--remote','--command',
-      'SELECT registration_country, platform, tt_version, proxy_enc, proxy_key, tt_ads_login, tt_ads_pass_enc FROM accounts LIMIT 0']);
+      'SELECT registration_country, platform, tt_version, proxy_enc, proxy_key, tt_ads_login, tt_ads_pass_enc, adspower_profile_id FROM accounts LIMIT 0']);
     run(process.execPath,args);
   }
 }
@@ -98,6 +101,7 @@ if (patchAgent) {
       sshArgs, checkRemote, stage, install,
       base: base('agent/warm.mjs').toString('utf8'),
       fixed: readFileSync('agent/warm.mjs','utf8'),
+      released: execFileSync('git', ['show', releasedAgent + ':agent/warm.mjs']).toString('utf8'),
       waitUntilFree: signal => waitForIdle(readBlockers,{signal})
     });
     console.log('Aguardando um novo sinal do agente na Central...');

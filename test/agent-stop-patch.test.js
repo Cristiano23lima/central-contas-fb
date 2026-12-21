@@ -16,6 +16,9 @@ const pageText = readFileSync(pageOriginal,'utf8').replaceAll('\r\n','\n');
 const pageHash = hash(pageText);
 const base = execFileSync('git',['show','868521f:agent/warm.mjs'],{encoding:'utf8'}).replaceAll('\r\n','\n');
 const fixed = readFileSync('agent/warm.mjs','utf8').replaceAll('\r\n','\n');
+// Agente da última publicação. As versões instaladas na VPS derivam dele.
+const releasedAgent = readFileSync('scripts/deploy-history.mjs','utf8').match(/const releasedAgent = '([0-9a-f]+)'/)[1];
+const released = execFileSync('git',['show',releasedAgent+':agent/warm.mjs'],{encoding:'utf8'}).replaceAll('\r\n','\n');
 const navigation = readFileSync('agent/navigation.mjs','utf8').replaceAll('\r\n','\n');
 const browse = readFileSync('agent/routines/browse.mjs','utf8').replaceAll('\r\n','\n');
 const oldBrowse = readFileSync('test/fixtures/browse-before-recovery.mjs.txt','utf8').replaceAll('\r\n','\n');
@@ -38,8 +41,8 @@ const oldNav = lastNav
 const individual = base.replace('import browse',"import { createReport } from './history.mjs';\nimport browse")
   .replace('const report = [];','const report = createReport();').replace('activities: report,','activities: report.serialize(),');
 const parallel = individual.slice(0,individual.indexOf('async function main()'))
-  .replace('const POLL_INTERVAL',fixed.slice(fixed.indexOf('const MAX_CONCURRENT'),fixed.indexOf('const POLL_INTERVAL'))+'const POLL_INTERVAL')
-  + fixed.slice(fixed.indexOf('async function main()'),fixed.indexOf('if (process.argv[1]'))
+  .replace('const POLL_INTERVAL',released.slice(released.indexOf('const MAX_CONCURRENT'),released.indexOf('const POLL_INTERVAL'))+'const POLL_INTERVAL')
+  + released.slice(released.indexOf('async function main()'),released.indexOf('if (process.argv[1]'))
     .replace(/  if \(!CENTRAL_URL.*\n/,'').replace('      await flushPendingReports();','      await heartbeat();')
     .replace('  const stopHeartbeat = startHeartbeat();','  await heartbeat();').replace('  stopHeartbeat();\n','')
     .replace('!running || activeSessions.has(plan.id) || pendingReports.has(plan.id)','activeSessions.has(plan.id)')
@@ -47,7 +50,7 @@ const parallel = individual.slice(0,individual.indexOf('async function main()'))
   + individual.slice(individual.indexOf('main().catch('));
 
 function beforePageCheck(installed) {
-  return patchStop(installed,base,fixed).source
+  return patchStop(installed,base,released).source
     .replace(/^  headers\['X-Page-Check'\].*\n/m,'')
     .replace('    page_proof: plan.page_proof,\n','').replace('error || result.failed ?', 'error ?')
     .replace(/export async function runPageStage[^]*?(?=async function runSession\(plan\))/, '')
@@ -83,14 +86,14 @@ test('versões publicadas e a correção de fechamento aceitam o sinal periódic
   const previous = [individual,parallel].map(previousRelease);
   assert.deepEqual(previous.map(hash),['76c9a180f868dd219f9b299997fb1d07351ab91d64fb6dc322d2b68df7bfec3a',
     '1e09a5ba811cd4e452f0160d02e361a88eae5a8c51fe39dd7e7c86870989965d']);
-  const deployed = [beforeFeedRecovery(individual),beforeFeedRecovery(parallel),beforeFeedRecovery(fixed)];
+  const deployed = [beforeFeedRecovery(individual),beforeFeedRecovery(parallel),beforeFeedRecovery(released)];
   assert.equal(hash(deployed[0]),'e95d625a4bc53ab07f284ff565236c9f28ecc839b9e761b2c130802c008f7e01');
   assert.equal(hash(deployed[2]),'974d037b2ba2c124c3feacf778f73fdca70d465af109fc12d9fa1417af9c5293');
   assert.equal(hash(beforeContentWait),'df5301100485f4327fd6c7a4618428e657a8fa8ad1809f44b371b4180b71b234');
   assert.equal(hash(releasedNav),'4080fb5185d51b56e3802c0df55f22555d5fd544f097a0fc9f8f999b5415354e');
-  assert.equal(hash(beforePageCheck(fixed)),'8aa314a1647142a3b8e45e408d6a8196497111eb8ea5988296a23338b4c0430e');
-  for (const installed of [base,individual,parallel,...previous,...deployed,beforePageCheck(fixed),beforePageCheck(individual),fixed]) {
-    const {source,mode}=patchStop(installed,base,fixed);
+  assert.equal(hash(beforePageCheck(released)),'8aa314a1647142a3b8e45e408d6a8196497111eb8ea5988296a23338b4c0430e');
+  for (const installed of [base,individual,parallel,...previous,...deployed,beforePageCheck(released),beforePageCheck(individual),released,fixed]) {
+    const {source,mode}=patchStop(installed,base,fixed,released);
     assert.equal(mode,installed.includes('await runSession(plan);')?'individual':'paralelo');
     assert.equal(source.includes('MAX_CONCURRENT'),installed.includes('MAX_CONCURRENT'));
     assert.equal(source.includes('report.serialize()'),installed.includes('report.serialize()'));
@@ -111,7 +114,11 @@ test('versões publicadas e a correção de fechamento aceitam o sinal periódic
     assert.doesNotMatch(source,/await heartbeat\(\)/);
     if (installed !== base) assert.match(source,/requireProfileVisit\(report\);/);
     assert.doesNotMatch(source,/await stopProfile\(/);
-    assert.equal(patchStop(source,base,fixed).source,source);
+    assert.match(source,/const start = await openBrowserProfile\(plan\);/);
+    assert.match(source,/await closeBrowserProfile\(plan, local, ads\)/);
+    assert.match(source,/const profile = browserProfile\(plan\)\.id;/);
+    assert.doesNotMatch(source,/start\?automation=1\x60\);\n    const \{ port/);
+    assert.equal(patchStop(source,base,fixed,released).source,source);
     execFileSync(process.execPath,['--check','--input-type=module'],{input:source});
   }
 });
@@ -148,7 +155,7 @@ test('o programa da VPS confere os hashes antes de gravar e aborta se houver mud
     rmdirSync(cwd);
   });
   const run=(...args)=>spawnSync(process.execPath,['--input-type=module','-',...args],
-    {cwd,input:patchProgram(base,fixed),encoding:'utf8'});
+    {cwd,input:patchProgram(base,fixed,released),encoding:'utf8'});
   writeFileSync(current,individual);
   writeFileSync(nav,oldNav);
   writeFileSync(routine,oldBrowse);
@@ -268,7 +275,7 @@ test('um único SSH para conferir, esperar e enviar, sem reiniciar se já aplica
       ssh.stdin.on('end',()=>{ssh.stdout.end();ssh.emit('close',0);});
       return ssh;
     }
-    await deployStop({base,fixed,sshArgs:[],checkRemote:'check',stage:'stage',install:'install',
+    await deployStop({base,fixed,released,sshArgs:[],checkRemote:'check',stage:'stage',install:'install',
       waitUntilFree:async()=>{events.push('wait');}},connect);
     assert.deepEqual(events,applied?['connect','check']:['connect','check','wait','deploy']);
   }
@@ -301,7 +308,7 @@ test('agente individual 468ed8536a16 migra sem importar nem sobrescrever a rotin
   for(const root of roots) mkdirSync(join(root,'agent','routines'),{recursive:true});
   for(const [file,data] of sources) writeFileSync(join(cwd,file),data);
   const check=(...args)=>execFileSync(process.execPath,['--input-type=module','-',...args],
-    {cwd,input:patchProgram(base,fixed),encoding:'utf8'}).trim().split(' ');
+    {cwd,input:patchProgram(base,fixed,released),encoding:'utf8'}).trim().split(' ');
   const [tag,mode,...digests]=check();
   assert.equal(tag,'AGENT');
   assert.equal(mode,'individual');

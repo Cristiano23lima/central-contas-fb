@@ -211,7 +211,7 @@ async function updateTT(env, a, b, user, now, statusBatch) {
       SELECT id,?,status,?,?,? FROM accounts WHERE id=? AND tt_version=?`).bind(a.status,msg,user,now,a.id,v));
   }
   const result = await commit(env.DB,write,'accounts',v,user,msg,now,extra);
-  if (status !== a.status && a.dolphin_profile_id) {
+  if (status !== a.status && a.dolphin_profile_id && !a.adspower_profile_id) {
     if (statusBatch) {
       if (!statusBatch.has(status)) statusBatch.set(status, []);
       statusBatch.get(status).push(a.dolphin_profile_id);
@@ -219,7 +219,7 @@ async function updateTT(env, a, b, user, now, statusBatch) {
       Object.assign(result, await syncDolphinStatus(env, status, [a.dolphin_profile_id]));
     }
   }
-  if (hadHandle !== !!t.handle && a.dolphin_profile_id) {
+  if (hadHandle !== !!t.handle && a.dolphin_profile_id && !a.adspower_profile_id) {
     try {
       const fresh = await env.DB.prepare('SELECT * FROM accounts WHERE id=?').bind(a.id).first();
       if (fresh) await updateDolphinProfile(env,fresh);

@@ -87,23 +87,88 @@ export async function flushPendingReports(send = centralApi) {
   return pendingReports.size;
 }
 
+// A Central informa o AdsPower nas contas migradas. Sem essa informação,
+// inclusive numa Central antiga, o perfil continua sendo o do Dolphin.
+// Este bloco é instalado sozinho na VPS: leia o ambiente aqui dentro.
+export function browserProfile(plan) {
+  return plan.browser_provider === 'adspower'
+    ? { provider: 'adspower', id: plan.browser_profile_id, name: 'AdsPower' }
+    : { provider: 'dolphin', id: plan.dolphin_profile_id, name: 'Dolphin' };
+}
+
+async function adsPowerRequest(path, body) {
+  const address = (process.env.ADSPOWER_URL || 'http://127.0.0.1:50325').replace(/\/+$/, '');
+  const headers = { 'Content-Type': 'application/json' };
+  // Com a verificação de segurança da API local ligada, toda chamada exige a chave.
+  if (process.env.ADSPOWER_API_KEY) headers.Authorization = `Bearer ${process.env.ADSPOWER_API_KEY}`;
+  let res;
+  try {
+    res = await fetch(address + path, {
+      method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(180000)
+    });
+  } catch (e) {
+    const reason = e?.name === 'TimeoutError' ? 'não respondeu em 3 minutos' : 'não respondeu';
+    throw new Error(`AdsPower ${reason} em ${address}. Confira se o aplicativo está aberto e conectado na VPS.`, { cause: e });
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok || data?.code !== 0) {
+    throw new Error(`AdsPower recusou o pedido (${res.status}): ${String(data?.msg ?? 'sem resposta').slice(0, 200)}`);
+  }
+  return data;
+}
+
+// A API local aceita poucas chamadas por segundo. Sessões simultâneas
+// entram em fila, com um segundo entre uma chamada e a seguinte.
+let adsPowerQueue = Promise.resolve();
+export function adsPowerApi(path, body, request = adsPowerRequest) {
+  const call = adsPowerQueue.then(() => request(path, body));
+  adsPowerQueue = call.catch(() => {}).then(() => new Promise(resolve => setTimeout(resolve, 1000)));
+  return call;
+}
+
+// "opened" indica um perfil que precisa ser fechado, mesmo se a conexão falhar.
+export async function openBrowserProfile(plan, local = dolphinApi, ads = adsPowerApi) {
+  const profile = browserProfile(plan);
+  if (!profile.id) throw new Error(`Conta sem perfil no ${profile.name}. Vincule o perfil na Central.`);
+  if (profile.provider === 'adspower') {
+    // Sem a página de teste do proxy e sem as abas da sessão anterior.
+    const { data } = await ads('/api/v2/browser-profile/start', {
+      profile_id: profile.id, last_opened_tabs: '0', proxy_detection: '0'
+    });
+    const ws = data?.ws?.puppeteer;
+    return { ...profile, opened: true, ws: /^wss?:\/\/(127\.0\.0\.1|localhost)[:/]/.test(ws || '') ? ws : null };
+  }
+  const data = await local('GET', `/browser_profiles/${profile.id}/start?automation=1`);
+  const { port, wsEndpoint } = data?.automation || {};
+  const opened = data?.success === true || (data?.success !== false && !!port);
+  return { ...profile, opened, ws: opened && port ? `ws://127.0.0.1:${port}${wsEndpoint}` : null };
+}
+
+export async function closeBrowserProfile(plan, local = dolphinApi, ads = adsPowerApi) {
+  const { provider, id } = browserProfile(plan);
+  if (provider === 'adspower') return ads('/api/v2/browser-profile/stop', { profile_id: id });
+  const result = await local('GET', `/browser_profiles/${id}/stop`);
+  if (result?.success !== true) throw new Error('Resposta sem confirmação de fechamento');
+  return result;
+}
+
 export async function finishSession({ plan, report, sessionStart, error, browser, opened },
-  local = dolphinApi, send = centralApi) {
+  local = dolphinApi, send = centralApi, ads = adsPowerApi) {
   if (browser) {
     try { await browser.disconnect(); } catch { /* o fechamento é feito pela API local */ }
   }
+  const { name } = browserProfile(plan);
   if (opened) {
     try {
-      const result = await local('GET', `/browser_profiles/${plan.dolphin_profile_id}/stop`);
-      if (result?.success !== true) throw new Error('Resposta sem confirmação de fechamento');
-      report.push('Dolphin confirmou o fechamento. Confira a sincronização antes de trocar de dispositivo.');
+      await closeBrowserProfile(plan, local, ads);
+      report.push(`${name} confirmou o fechamento. Confira a sincronização antes de trocar de dispositivo.`);
     } catch (e) {
       console.error(`Plano #${plan.id}, falha ao encerrar o perfil:`, e.message);
-      error = 'Fechamento não confirmado pelo Dolphin. Confira o perfil na VPS e a sincronização antes de retomar.';
+      error = `Fechamento não confirmado pelo ${name}. Confira o perfil na VPS e a sincronização antes de retomar.`;
       report.push(error, 'error');
     }
   } else {
-    error ||= 'Abertura do perfil não confirmada. Confira o Dolphin na VPS.';
+    error ||= `Abertura do perfil não confirmada. Confira o ${name} na VPS.`;
   }
 
   const finished = Date.now();
@@ -122,7 +187,7 @@ export async function finishSession({ plan, report, sessionStart, error, browser
 
 export async function runPageStage(page, plan, report, send = centralApi) {
   if (plan.page_check !== 1) throw Error('Atualize a Central antes de executar a etapa de Página.');
-  const profile = plan.dolphin_profile_id;
+  const profile = browserProfile(plan).id;
   const session = plan.sessions_today;
   const check = await send('POST','/api/warmup/agent/update',{plan_id:plan.id,current_step:'Verificando Página'});
   if (!check?.updated) throw Error('Plano interrompido antes da verificação da Página.');
@@ -154,11 +219,10 @@ async function runSession(plan) {
 
   let browser, opened = false;
   try {
-    const data = await dolphinApi('GET', `/browser_profiles/${plan.dolphin_profile_id}/start?automation=1`);
-    const { port, wsEndpoint } = data?.automation || {};
-    opened = data?.success === true || (data?.success !== false && !!port);
-    if (!opened || !port) throw new Error('Abertura sem porta de automação. Confira o perfil no Dolphin.');
-    const wsUrl = `ws://127.0.0.1:${port}${wsEndpoint}`;
+    const start = await openBrowserProfile(plan);
+    opened = start.opened;
+    if (!opened || !start.ws) throw new Error(`Abertura sem endereço de automação. Confira o perfil no ${start.name}.`);
+    const wsUrl = start.ws;
 
     const protocolTimeout = plan.phase === 'warm_profile' ? 10000 : 45000;
     browser = await puppeteer.connect({ browserWSEndpoint: wsUrl, defaultViewport: null, protocolTimeout });

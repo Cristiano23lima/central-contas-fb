@@ -41,7 +41,7 @@ const TIKTOK_ADS_FIELDS = ['tt_ads_login','tt_ads_pass','clear_tt_ads_pass'];
 // O cadastro comum não pode alterar dados da Meta nem as conferências do TikTok.
 const TIKTOK_PROFILE_FIELDS = new Set([
   ...TIKTOK_ADS_FIELDS,
-  'platform','name','code','registration_country','language','phone','twofa','owner','notes','browser_profile',
+  'platform','name','code','registration_country','language','phone','twofa','owner','notes','browser_profile','adspower_profile_id',
   'mail_provider','mail_address','mail_pass','clear_mail_pass','supplier_url','price_cents','proxy','clear_proxy'
 ]);
 
@@ -57,6 +57,7 @@ const TEXT_FIELDS = {
   supplier_url: 500,
   bm: 120,
   browser_profile: 200,
+  adspower_profile_id: 40,
   registration_country: 60,
   owner: 120,
   page: 200,
@@ -86,7 +87,7 @@ const ACCOUNT_COLUMNS = `
   a.id, a.code, a.name, a.status, a.platform, a.registration_country, a.tt_data, a.tt_version, a.fb_email, a.mail_provider, a.mail_address, a.phone, a.twofa,
   a.supplier_url, a.supplier, a.price_cents, a.bm, CASE WHEN a.proxy_enc IS NOT NULL OR NULLIF(a.proxy,'') IS NOT NULL THEN 'Configurado' END AS proxy, a.browser_profile, a.owner, a.page,
   a.ad_accounts, a.spend_limit, a.notes, a.warm_start, a.last_check, a.created_at, a.updated_at,
-  a.dolphin_profile_id, a.page_name, a.page_category, a.bm_name, a.language,
+  a.dolphin_profile_id, a.adspower_profile_id, a.page_name, a.page_category, a.bm_name, a.language,
   (a.fb_pass_enc IS NOT NULL) AS has_fb_pass,
   a.tt_ads_login, (a.tt_ads_pass_enc IS NOT NULL) AS has_tt_ads_pass,
   (a.mail_pass_enc IS NOT NULL) AS has_mail_pass,
@@ -147,6 +148,13 @@ function isUniqueError(e) {
   return /UNIQUE/i.test(String(e && e.message));
 }
 
+// O índice único impede o mesmo perfil do AdsPower em duas contas.
+function checkProfileConflict(e) {
+  if (isUniqueError(e) && /adspower_profile_id/.test(String(e.message))) {
+    throw new HttpError(409, 'Este perfil do AdsPower já está vinculado a outra conta.');
+  }
+}
+
 function chunk(list, size) {
   const out = [];
   for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
@@ -169,6 +177,10 @@ function cleanFields(body, partial) {
     out[k] = t || null;
   }
   if ('language' in out && !out.language) out.language = 'pt';
+  // O agente abre o perfil pelo ID, não pelo número da lista do AdsPower.
+  if (out.adspower_profile_id && !/^(?=.*[a-z])[a-z0-9]{4,40}$/i.test(out.adspower_profile_id)) {
+    throw new HttpError(400, 'Informe o ID do perfil no AdsPower, com letras e números (ex.: k1a2b3c), não o número da lista.');
+  }
   if ('twofa' in body) out.twofa = body.twofa ? 1 : 0;
   if ('ad_accounts' in body) {
     const n = Number(body.ad_accounts || 0);
@@ -301,6 +313,7 @@ async function createAccount(request, env, user) {
       .first();
   } catch (e) {
     if (cols.proxy_key && isUniqueError(e)) await requireAvailableProxy(env,cols.proxy_key);
+    checkProfileConflict(e);
     if (isUniqueError(e)) throw new HttpError(409, 'Já existe uma conta com esse código ou usuário');
     throw e;
   }
@@ -321,6 +334,8 @@ async function createAccount(request, env, user) {
 
   // Uma referência livre não é autorização para renomear um perfil ou criar uma cópia.
   if (tt && fields.browser_profile) return getAccount(env,row.id);
+  // A conta já tem perfil no AdsPower. Não crie outro no Dolphin.
+  if (fields.adspower_profile_id) return getAccount(env,row.id);
 
   // Cria perfil no Dolphin (best-effort: falha não impede o cadastro)
   let dolphinError = null;
@@ -341,7 +356,7 @@ async function createAccount(request, env, user) {
 
 async function updateAccount(request, env, id) {
   const body = await readJson(request);
-  const current = await env.DB.prepare('SELECT platform, name, code, owner, bm, supplier, dolphin_profile_id FROM accounts WHERE id=?').bind(id).first();
+  const current = await env.DB.prepare('SELECT platform, name, code, owner, bm, supplier, dolphin_profile_id, adspower_profile_id FROM accounts WHERE id=?').bind(id).first();
   if (!current) throw new HttpError(404,'Conta não encontrada.');
   if (body.platform && body.platform !== current.platform) throw new HttpError(409,'Plataforma fixa.');
   const tt = current.platform === 'tiktok';
@@ -363,6 +378,7 @@ async function updateAccount(request, env, id) {
       .run();
   } catch (e) {
     if (cols.proxy_key && isUniqueError(e)) await requireAvailableProxy(env,cols.proxy_key,id);
+    checkProfileConflict(e);
     if (isUniqueError(e)) throw new HttpError(409, 'Já existe uma conta com esse código');
     throw e;
   }
@@ -371,7 +387,9 @@ async function updateAccount(request, env, id) {
   const metadata = tt ? ['name','code'] : ['name','code','owner','bm','supplier'];
   const updateDetails = metadata.some(k=>k in cols && cols[k]!==current[k]);
   const updateProxy = 'proxy_enc' in cols;
-  if (!current.dolphin_profile_id || (!updateDetails && !updateProxy)) return getAccount(env,id);
+  // Uma conta migrada para o AdsPower não altera mais o perfil antigo do Dolphin.
+  const adsPower = 'adspower_profile_id' in cols ? cols.adspower_profile_id : current.adspower_profile_id;
+  if (!current.dolphin_profile_id || adsPower || (!updateDetails && !updateProxy)) return getAccount(env,id);
   // Sincroniza tags/proxy no Dolphin
   let dolphinError;
   try {
@@ -411,12 +429,12 @@ async function setStatus(env, ids, to, reason, user) {
       env.DB.prepare(
         `UPDATE accounts SET status = ?, updated_at = ?, last_check = ?,
            warm_start = CASE WHEN ? = 'aquecendo' THEN ? ELSE warm_start END
-         WHERE id IN (${marks}) AND status <> ? RETURNING dolphin_profile_id`
+         WHERE id IN (${marks}) AND status <> ? RETURNING dolphin_profile_id, adspower_profile_id`
       ).bind(to, now, now, to, now, ...part, to)
     ]);
     changed += hist.meta.changes || 0;
     for (const row of updated.results) {
-      if (row.dolphin_profile_id) profileIds.push(row.dolphin_profile_id);
+      if (row.dolphin_profile_id && !row.adspower_profile_id) profileIds.push(row.dolphin_profile_id);
     }
   }
   return { changed, ...await syncDolphinStatus(env, to, profileIds) };
@@ -553,6 +571,7 @@ async function createDolphinForExisting(env, user, id) {
   const account = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(id).first();
   if (!account) throw new HttpError(404, 'Conta não encontrada');
   if (account.dolphin_profile_id) throw new HttpError(409, 'Esta conta já tem perfil no Dolphin.');
+  if (account.adspower_profile_id) throw new HttpError(409, 'Esta conta já usa um perfil do AdsPower.');
   if (account.platform === 'tiktok' && account.browser_profile)
     throw new HttpError(409,'Já existe uma referência manual. Remova-a antes de criar um novo perfil.');
   const profile = await createDolphinProfile(env, account, {manual:account.platform === 'tiktok'});

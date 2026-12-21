@@ -12,7 +12,7 @@
     "gen:key": "node -e \"console.log(require('node:crypto').randomBytes(32).toString('base64'))\"",
     "test": "node --test \"test/*.test.js\"",
     "deploy": "wrangler deploy",
-    "deploy:central": "npm test && wrangler deploy --dry-run && wrangler d1 migrations apply DB --remote && wrangler d1 execute DB --remote --command \"SELECT platform, registration_country, tt_data, tt_token_enc, tt_version, proxy_enc, proxy_key, tt_ads_login, tt_ads_pass_enc FROM accounts LIMIT 0\" && wrangler deploy && wrangler deployments status",
+    "deploy:central": "npm test && wrangler deploy --dry-run && wrangler d1 migrations apply DB --remote && wrangler d1 execute DB --remote --command \"SELECT platform, registration_country, tt_data, tt_token_enc, tt_version, proxy_enc, proxy_key, tt_ads_login, tt_ads_pass_enc, adspower_profile_id FROM accounts LIMIT 0\" && wrangler deploy && wrangler deployments status",
     "warm": "node --env-file=agent/.env agent/warm.mjs"
   },
   "devDependencies": {

@@ -5,6 +5,9 @@ import { getCategoryLabel, getCategoryLabels, getPostTemplates } from '../agent/
 const pagePhase = phase => phase === 'create_page' || phase === 'warm_page';
 const pageStep = 'Verificando Página';
 const verifiedStep = 'Página confirmada';
+// O perfil do AdsPower, quando informado, substitui o do Dolphin no aquecimento.
+const profileOf = a => `COALESCE(NULLIF(${a}.adspower_profile_id,''),${a}.dolphin_profile_id)`;
+const providerOf = a => `CASE WHEN NULLIF(${a}.adspower_profile_id,'') IS NOT NULL THEN 'adspower' ELSE 'dolphin' END`;
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -79,7 +82,8 @@ async function verifyAgent(request, env) {
 
 // Versões antigas avançavam os contadores até quando a última tentativa falhava.
 // Consulte apenas os dados da sessão, sem trazer imagens nem juntar planos da conta.
-const planQuery = `SELECT p.*, a.code AS account_code, a.name AS account_name, a.dolphin_profile_id, a.page AS page_url,
+const planQuery = `SELECT p.*, a.code AS account_code, a.name AS account_name, a.dolphin_profile_id,
+    a.adspower_profile_id, ${profileOf('a')} AS browser_profile_id, a.page AS page_url,
     s.day AS failed_day, s.phase AS failed_phase, s.finished_at AS failed_at, s.duration_ms AS failed_duration_ms,
     EXISTS (SELECT 1 FROM warmup_sessions first
        WHERE first.plan_id = p.id AND first.day = 1 AND COALESCE(first.error, '') = '') AS has_first_day,
@@ -241,7 +245,7 @@ async function resumePlan(request, env, id) {
   const row = await env.DB.prepare(planQuery + " WHERE p.id = ? AND a.platform = 'facebook'").bind(id).first();
   if (!row) throw new HttpError(404, 'Plano não encontrado.');
   if (!['failed','paused'].includes(row.status)) throw new HttpError(409, 'Este plano não está pausado nem com falha.');
-  if (!row.dolphin_profile_id) throw new HttpError(409, 'Vincule o perfil no Dolphin antes de retomar.');
+  if (!row.browser_profile_id) throw new HttpError(409, 'Vincule o perfil do AdsPower ou do Dolphin antes de retomar.');
   const plan = planProgress({ ...row });
   if (plan.phase === 'done' || plan.sessions_today >= plan.sessions_per_day) {
     throw new HttpError(409, 'Confira o histórico antes de retomar. O progresso está inconsistente.');
@@ -267,13 +271,13 @@ async function resumePlan(request, env, id) {
        next_session_at = CASE WHEN status = 'paused' THEN next_session_at END, finished_at = NULL, day_current = ?, phase = ?, sessions_today = ?, page_name = ?
      WHERE id = ? AND status = ? AND day_current = ? AND phase = ? AND sessions_today = ?
      AND page_name IS ? AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = warmup_plans.account_id
-       AND a.page IS ? AND a.dolphin_profile_id IS ?)
+       AND a.page IS ? AND ${profileOf('a')} IS ?)
      AND NOT EXISTS (
        SELECT 1 FROM warmup_plans other WHERE other.account_id = ? AND other.id <> ?
        AND (other.status IN ('pending','running','paused') OR (other.status='done' AND other.id > ?))
      )`
   ).bind(plan.day_current, plan.phase, plan.sessions_today, pageName, id, row.status,
-    row.day_current, row.phase, row.sessions_today, row.page_name, row.page_url, row.dolphin_profile_id,
+    row.day_current, row.phase, row.sessions_today, row.page_name, row.page_url, row.browser_profile_id,
     plan.account_id, id, id).run();
   if (!res.meta.changes) throw new HttpError(409, 'A conta já tem outro plano ativo ou o plano mudou. Atualize a lista.');
   return json({ resumed: true, day: plan.day_current, sessions_today: plan.sessions_today });
@@ -310,7 +314,11 @@ function planPayload(plan) {
     account_id: plan.account_id,
     code: plan.code,
     account_name: plan.account_name,
-    dolphin_profile_id: plan.dolphin_profile_id,
+    // Agentes antigos só conhecem o Dolphin. Sem o ID, não abrem o perfil
+    // antigo de uma conta que já migrou para o AdsPower.
+    dolphin_profile_id: plan.browser_provider === 'adspower' ? null : plan.dolphin_profile_id,
+    browser_provider: plan.browser_provider,
+    browser_profile_id: plan.browser_profile_id,
     phase: plan.phase,
     day_current: plan.day_current,
     day_total: plan.day_total,
@@ -368,13 +376,14 @@ async function agentNext(env, url, supportsPages) {
 
   const { results: rows } = await env.DB.prepare(
     `SELECT p.*, a.code, a.name AS account_name, a.dolphin_profile_id,
+            ${profileOf('a')} AS browser_profile_id, ${providerOf('a')} AS browser_provider,
             a.page_name AS acct_page_name, a.page_category AS acct_page_category,
             a.bm_name AS acct_bm_name, a.fb_email, a.page, a.language
      FROM warmup_plans p
      JOIN accounts a ON a.id = p.account_id
      WHERE a.platform = 'facebook' AND p.status IN ('pending', 'running')
        -- Uma sessão em andamento não volta para a fila, nem ocupa a vaga de outro plano.
-       -- Outro plano da mesma conta em sessão também usa o mesmo perfil do Dolphin.
+       -- Outro plano da mesma conta em sessão também usa o mesmo perfil do navegador.
        AND p.current_step IS NULL AND (? = 1 OR p.phase NOT IN ('create_page','warm_page'))
        AND NOT EXISTS (SELECT 1 FROM warmup_plans o WHERE o.account_id = p.account_id
          AND o.id <> p.id AND o.current_step IS NOT NULL)
@@ -387,8 +396,8 @@ async function agentNext(env, url, supportsPages) {
   for (const plan of rows) {
     if (plans.length >= limit) break;
 
-    if (!plan.dolphin_profile_id) {
-      await env.DB.prepare(`UPDATE warmup_plans SET status = 'failed', error = 'Conta sem perfil no Dolphin',
+    if (!plan.browser_profile_id) {
+      await env.DB.prepare(`UPDATE warmup_plans SET status = 'failed', error = 'Conta sem perfil no AdsPower ou no Dolphin',
         finished_at = ? WHERE id = ? AND status IN ('pending','running')`).bind(now, plan.id).run();
       continue;
     }
@@ -440,7 +449,7 @@ async function agentUpdatePlan(request, env, supportsPages) {
   return json({ updated: !!result.meta.changes });
 }
 
-const pagePlanQuery = `SELECT p.*, a.page AS binding, a.dolphin_profile_id, a.page_name AS fallback_name
+const pagePlanQuery = `SELECT p.*, a.page AS binding, ${profileOf('a')} AS profile_id, a.page_name AS fallback_name
   FROM warmup_plans p JOIN accounts a ON a.id=p.account_id WHERE p.id=? AND a.platform='facebook'`;
 
 function matchesProof(p, proof) {
@@ -454,7 +463,7 @@ async function agentPage(request, env) {
   const p = await env.DB.prepare(pagePlanQuery).bind(parseId(body.plan_id)).first();
   const publishing = body.action === 'publish';
   if (!p || !pagePhase(p.phase) || p.status !== 'running' || p.current_step !== (publishing ? verifiedStep : pageStep) ||
-      !p.dolphin_profile_id || p.dolphin_profile_id !== body.profile || p.phase !== body.phase ||
+      !p.profile_id || p.profile_id !== body.profile || p.phase !== body.phase ||
       p.day_current !== body.day || p.sessions_today !== body.session ||
       !sameName(body.proof?.name, p.page_name || p.fallback_name)) {
     throw new HttpError(409, 'O plano ou o perfil mudou. Verifique a Página antes de retomar.');
@@ -469,9 +478,9 @@ async function agentPage(request, env) {
   // substituir uma Página escolhida pelo operador enquanto a aba estava aberta.
   const guard = `EXISTS (SELECT 1 FROM warmup_plans p JOIN accounts a ON a.id=p.account_id
     WHERE p.id=? AND p.account_id=? AND p.status='running' AND p.phase=? AND p.day_current=?
-      AND p.sessions_today=? AND p.current_step=? AND a.dolphin_profile_id=? AND a.page IS ?
+      AND p.sessions_today=? AND p.current_step=? AND ${profileOf('a')}=? AND a.page IS ?
       AND COALESCE(NULLIF(p.page_name,''),a.page_name) IS ?)`;
-  const guardArgs = binding => [p.id,p.account_id,p.phase,p.day_current,p.sessions_today,pageStep,p.dolphin_profile_id,binding,p.page_name || p.fallback_name];
+  const guardArgs = binding => [p.id,p.account_id,p.phase,p.day_current,p.sessions_today,pageStep,p.profile_id,binding,p.page_name || p.fallback_name];
   const key = 'warmup_page_submit_' + p.account_id;
   if (body.action === 'reserve') {
     if ((p.phase !== 'create_page' && !await canRepairPage(env,p)) || p.sessions_today !== 0 || p.binding?.trim()) {
@@ -520,8 +529,8 @@ async function agentLogSession(request, env) {
   if (!error && pagePhase(phase)) {
     const proof = body.page_proof;
     if (p.current_step !== verifiedStep || !matchesProof(p,proof) || p.binding !== pageLink(proof.id)
-        || proof.profile !== p.dolphin_profile_id || proof.session !== p.sessions_today) {
-      error = 'Página não confirmada. Verifique o nome, o ID e o acesso no Dolphin antes de retomar.';
+        || proof.profile !== p.profile_id || proof.session !== p.sessions_today) {
+      error = 'Página não confirmada. Verifique o nome, o ID e o acesso no navegador antes de retomar.';
     } else if (phase === 'warm_page' && !['search','publication'].includes(proof.activity)) {
       error = 'Nenhuma pesquisa ou publicação confirmada na Página. Confira o histórico antes de retomar.';
     }
@@ -544,12 +553,12 @@ async function agentLogSession(request, env) {
         finished_at = CASE WHEN ? OR (? AND status = 'running') THEN ? END, next_session_at = ?,
         day_current = ?, phase = ?, sessions_today = ?
       WHERE id = ? AND status IN ('running','paused') AND day_current = ? AND phase = ?
-        AND (? = 0 OR (current_step = ? AND EXISTS (SELECT 1 FROM accounts WHERE id = warmup_plans.account_id
-          AND page = ? AND dolphin_profile_id = ?)))
+        AND (? = 0 OR (current_step = ? AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = warmup_plans.account_id
+          AND a.page = ? AND ${profileOf('a')} = ?)))
         AND sessions_today = ? AND ${unseen}`)
       .bind(Number(done), Number(!!error), error, Number(done), Number(!!error), finished, nextAt,
         nextDay, nextPhase, dayDone && !done ? 0 : count, planId, day, phase,
-        Number(!error && pagePhase(phase)), verifiedStep, p.binding, p.dolphin_profile_id, p.sessions_today, planId, started),
+        Number(!error && pagePhase(phase)), verifiedStep, p.binding, p.profile_id, p.sessions_today, planId, started),
     env.DB.prepare(`INSERT INTO warmup_sessions
         (plan_id, account_id, day, phase, duration_ms, activities, error, started_at, finished_at)
       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${unseen}`)
@@ -575,7 +584,7 @@ export async function expireStalledSessions(env, now = Date.now()) {
   const [pages, others] = await env.DB.batch([
     env.DB.prepare(`UPDATE warmup_plans SET status = 'failed', current_step = NULL, step_at = NULL,
         finished_at = ?, next_session_at = NULL,
-        error = 'Sessão interrompida sem relatório do agente. Confira o perfil e as Páginas no Dolphin antes de retomar.'
+        error = 'Sessão interrompida sem relatório do agente. Confira o perfil e as Páginas no navegador antes de retomar.'
       WHERE status = 'running' AND phase IN ('create_page','warm_page') AND current_step IS NOT NULL AND step_at < ?`)
       .bind(now, now - 2 * 3600000),
     env.DB.prepare(`UPDATE warmup_plans SET current_step = NULL, step_at = NULL

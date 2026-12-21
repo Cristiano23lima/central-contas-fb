@@ -464,7 +464,7 @@ function blankForm() {
     code: '', name: '', status: 'config', phone: '', fb_email: '', fb_pass: '', mail_provider: 'Gmail',
     tt_ads_login: '', tt_ads_pass: '',
     mail_address: '', mail_pass: '', supplier_url: '', price: '', bm: '', owner: '', proxy: '',
-    browser_profile: '', page: '', ad_accounts: '0', twofa: false, notes: '',
+    browser_profile: '', adspower_profile_id: '', page: '', ad_accounts: '0', twofa: false, notes: '',
     page_name: '', page_category: '', bm_name: ''
   };
 }
@@ -542,7 +542,8 @@ async function saveForm() {
   const body = {
     name:f.name, platform:f.platform, phone:f.phone, twofa:!!f.twofa, owner:f.owner, notes:f.notes,
     mail_provider:f.mail_provider, mail_address:f.mail_address, supplier_url:f.supplier_url, price_cents:cents,
-    browser_profile:f.browser_profile, registration_country:f.registration_country.trim(), language:f.language||'pt'
+    browser_profile:f.browser_profile, adspower_profile_id:f.adspower_profile_id.trim(),
+    registration_country:f.registration_country.trim(), language:f.language||'pt'
   };
   if (f.platform==='tiktok') {
     if (m.mode==='new') Object.assign(body,{handle:f.handle,advertiser:f.advertiser,center:f.center});
@@ -584,7 +585,8 @@ async function saveForm() {
     render();
     if (d.dolphin_error) toast(`Salvo na Central. ${d.dolphin_error}`);
     else if (body.proxy || body.clear_proxy) {
-      if (!d.account.dolphin_profile_id) toast('Cadastro salvo apenas na Central. Nenhum perfil do Dolphin vinculado.');
+      if (d.account.adspower_profile_id) toast('Proxy salvo na Central. Atualize também o perfil no AdsPower.');
+      else if (!d.account.dolphin_profile_id) toast('Cadastro salvo apenas na Central. Nenhum perfil do Dolphin vinculado.');
       else toast(body.clear_proxy?'Proxy removido no Dolphin':'Proxy salvo no Dolphin');
     }
     else if (m.mode==='new' && d.account.platform==='tiktok' && !d.account.browser_profile)
@@ -671,7 +673,7 @@ function filtered(now) {
     if (q) {
       const tt = a.tt_data ? JSON.parse(a.tt_data) : {};
       const hay = [a.code, a.name, a.fb_email, a.tt_ads_login, a.mail_address, a.platform, a.registration_country,
-        a.browser_profile, a.dolphin_profile_id, tt.center, a.platform==='tiktok'?ops.userLabel(tt):'',
+        a.browser_profile, a.dolphin_profile_id, a.adspower_profile_id, tt.center, a.platform==='tiktok'?ops.userLabel(tt):'',
         tt.advertiser, a.bm, a.owner, supOf(a), a.phone].join(' ').toLowerCase();
       if (!hay.includes(q)) return false;
     }
@@ -877,12 +879,15 @@ function renderDrawer(now) {
         ? `<span class="good">Perfil ${esc(a.dolphin_profile_id)}</span>
           <button class="lnk blue" type="button" data-act="dolphin-facebook" data-id="${a.id}" ${S.busy?'disabled':''}>${busyTxt('dolphin-facebook','Marcar como Facebook','Atualizando…')}</button>`
         : '<span class="muted">Sem perfil</span>'}</dd>
+      <dt>AdsPower</dt><dd>${a.adspower_profile_id
+        ? `<span class="good">Perfil ${esc(a.adspower_profile_id)}</span>`
+        : '<span class="muted">Sem perfil</span>'}</dd>
       <dt>Telefone</dt><dd>${esc(a.phone || '—')}</dd>
       <dt>2FA</dt><dd><span class="${a.twofa ? '' : 'late'}">${a.twofa ? 'Ativo' : 'Pendente'}</span></dd>
       <dt>Verificada</dt><dd><span class="${isLate(a, now) ? 'late' : ''}">${esc(ago(a.last_check || a.created_at))} · ${fmtDT(a.last_check || a.created_at)}</span></dd>
     </dl>
     <button class="btn" type="button" data-act="check" style="align-self:flex-start">${ICON.check}Marcar como verificada agora</button>
-    ${!a.dolphin_profile_id ? `<button class="btn" type="button" data-act="dolphin-create" data-id="${a.id}" style="align-self:flex-start" ${S.busy ? 'disabled' : ''}>${busyTxt('dolphin-create', 'Criar perfil no Dolphin', 'Criando…')}</button>` : ''}
+    ${!a.dolphin_profile_id && !a.adspower_profile_id ? `<button class="btn" type="button" data-act="dolphin-create" data-id="${a.id}" style="align-self:flex-start" ${S.busy ? 'disabled' : ''}>${busyTxt('dolphin-create', 'Criar perfil no Dolphin', 'Criando…')}</button>` : ''}
   </div>
 
   ${renderDrawerWarmup(a)}
@@ -994,10 +999,13 @@ function failedSummary(p) {
   return `${completed} · tentativa interrompida após ${minutes || 'menos de 1'} min`;
 }
 
+// O aquecimento usa o perfil do AdsPower e, sem ele, o do Dolphin.
+const hasProfile = a => !!(a.adspower_profile_id || a.dolphin_profile_id);
+
 function recoverButton(p) {
   if (planForAccount(p.account_id)) return '<small>Já há um plano ativo</small>';
   if (donePlanForAccount(p.account_id)?.id > p.id) return '<small>Plano posterior concluído</small>';
-  if (!p.dolphin_profile_id) return '<small>Vincule o perfil do Dolphin</small>';
+  if (!p.browser_profile_id) return '<small>Vincule o perfil do AdsPower ou do Dolphin</small>';
   return `<button class="btn pri" type="button" data-act="warm-recover" data-id="${p.id}" ${S.busy ? 'disabled' : ''}>Retomar plano</button>`;
 }
 
@@ -1064,13 +1072,13 @@ function renderDrawerWarmup(a) {
     </div>
     <div class="row-actions">
       ${recoverButton(failed)}
-      <button class="btn" type="button" data-act="warm-start" data-id="${a.id}" ${S.busy || !a.dolphin_profile_id ? 'disabled' : ''}>Novo plano</button>
+      <button class="btn" type="button" data-act="warm-start" data-id="${a.id}" ${S.busy || !hasProfile(a) ? 'disabled' : ''}>Novo plano</button>
     </div>`;
   } else if (done) {
     body = `<p class="ok-line">${ICON.check}<span>Aquecimento concluído em ${fmtDate(done.finished_at)}</span></p>`;
   } else {
-    body = `<button class="btn pri" type="button" data-act="warm-start" data-id="${a.id}" ${S.busy || !a.dolphin_profile_id ? 'disabled' : ''}>${ICON.bulb}Iniciar aquecimento</button>
-    ${!a.dolphin_profile_id ? '<small class="muted">Crie o perfil no Dolphin antes</small>' : ''}`;
+    body = `<button class="btn pri" type="button" data-act="warm-start" data-id="${a.id}" ${S.busy || !hasProfile(a) ? 'disabled' : ''}>${ICON.bulb}Iniciar aquecimento</button>
+    ${!hasProfile(a) ? '<small class="muted">Informe o perfil do AdsPower ou crie o perfil no Dolphin antes</small>' : ''}`;
   }
   return `<div class="sec">
     <h3 class="cap">Aquecimento</h3>
@@ -1211,7 +1219,7 @@ function renderAquecimento() {
   };
 
   return `<header class="page-head"><div><h1>Aquecimento</h1>
-    <p>Facebook · Dolphin Anty. ${active.length} ativo${active.length !== 1 ? 's' : ''}, ${paused.length} pausado${paused.length !== 1 ? 's' : ''}, ${done.length} concluído${done.length !== 1 ? 's' : ''}.</p></div>
+    <p>Facebook · AdsPower ou Dolphin Anty. ${active.length} ativo${active.length !== 1 ? 's' : ''}, ${paused.length} pausado${paused.length !== 1 ? 's' : ''}, ${done.length} concluído${done.length !== 1 ? 's' : ''}.</p></div>
     <div class="head-actions">
       <span class="${S.agentOnline ? 'good' : 'late'}">${agentLabel()}${S.agentLastHB ? ` · último sinal ${agoShort(S.agentLastHB)}` : ''}</span>
       <button class="btn" type="button" data-act="warm-refresh" ${S.busy ? 'disabled' : ''}>${ICON.refresh}Atualizar</button>
@@ -1609,7 +1617,7 @@ function renderDolphinCard(I) {
 
 function renderAgentCard() {
   return `<section class="card" aria-label="Agente de aquecimento">
-    <div class="card-head"><div><h2>Agente de aquecimento</h2><p>Roda ao lado do Dolphin Anty, aquece os perfis automaticamente.</p></div></div>
+    <div class="card-head"><div><h2>Agente de aquecimento</h2><p>Roda ao lado do AdsPower ou do Dolphin Anty, aquece os perfis automaticamente.</p></div></div>
     <div class="card-body">
       <p class="${S.agentOnline ? 'ok-line' : ''}">${S.agentOnline ? ICON.check : ''}<span>${agentLabel()}${S.agentLastHB ? ` · último sinal ${agoShort(S.agentLastHB)}` : ''}</span></p>
       <div class="row-actions">
@@ -1617,9 +1625,10 @@ function renderAgentCard() {
       </div>
       <details class="howto-box"><summary>Como rodar o agente</summary>
         <ol class="howto">
-          <li>Instale o <strong>Node.js 20+</strong> na máquina onde o Dolphin Anty está aberto.</li>
+          <li>Instale o <strong>Node.js 20+</strong> na máquina onde o AdsPower ou o Dolphin Anty fica aberto.</li>
           <li>Clone o projeto e instale: <code>npm install</code> e <code>npm install puppeteer-core</code></li>
           <li>Copie <code>agent/.env.example</code> para <code>agent/.env</code> e preencha o token gerado acima.</li>
+          <li>No AdsPower, deixe o aplicativo aberto e conectado. Com a verificação de segurança da API local ligada, coloque a chave em <code>ADSPOWER_API_KEY</code>.</li>
           <li>Rode: <code>npm run warm</code></li>
         </ol>
       </details>
@@ -1817,7 +1826,9 @@ function renderModal() {
     ${hasProxy?`<label class="check full"><input type="checkbox" data-f="clear_proxy" ${m.form.clear_proxy?'checked':''}>Remover proxy</label>`:''}
     ${tt && m.dolphinId ? `<label class="fld">Perfil do navegador<input class="in" value="Dolphin · ${esc(m.dolphinId)}" readonly></label>` :
       field('browser_profile','Perfil do navegador',{ph:tt?'Referência manual (opcional)':'Ex.: Perfil isolado #125'})}
+    ${field('adspower_profile_id','Perfil no AdsPower',{ph:'ID do perfil, ex.: k1a2b3c'})}
     <label class="check"><input type="checkbox" data-f="twofa" data-k="f-twofa" ${m.form.twofa ? 'checked' : ''}>2FA ativado</label>
+    ${!tt ? '<span class="hint">Com o ID do AdsPower, o agente de aquecimento abre esse perfil no lugar do Dolphin. Copie o ID do perfil, não o número da lista.</span>' : ''}
     ${tt && !m.dolphinId ? '<span class="hint">Para criar o perfil automaticamente, deixe “Perfil do navegador” em branco. Uma referência manual só salva os dados na Central.</span>' : ''}
 
     ${tt ? `

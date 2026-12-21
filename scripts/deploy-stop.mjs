@@ -55,7 +55,7 @@ const targets = [...patchFiles,pageRelease];
 
 // Executado em memória na VPS. Devolve somente o modo e os hashes, sem
 // importar o agente, iniciar perfis ou trazer o código instalado para o PC.
-export function patchProgram(base, fixed) {
+export function patchProgram(base, fixed, released = fixed) {
   const code = readFileSync(new URL('./agent-stop-patch.mjs',import.meta.url),'utf8');
   return `${code}
 import { createHash } from 'node:crypto';
@@ -68,7 +68,7 @@ const raw = readFileSync(file);
 const source = raw.toString('utf8');
 if (sha(raw) !== sha(source)) throw Error('Codificação do agente incompatível.');
 try {
-  const next = patchStop(source,${JSON.stringify(base)},${JSON.stringify(fixed)});
+  const next = patchStop(source,${JSON.stringify(base)},${JSON.stringify(fixed)},${JSON.stringify(released)});
   const release = ${JSON.stringify(pageRelease)};
   const moduleText = ${JSON.stringify(pageSource)};
   const moduleFile = lstatSync(release,{throwIfNoEntry:false});
@@ -137,8 +137,8 @@ try {
 }`;
 }
 
-export async function deployStop({sshArgs, checkRemote, stage, install, base, fixed, waitUntilFree}, connect = spawn) {
-  const program = patchProgram(base,fixed);
+export async function deployStop({sshArgs, checkRemote, stage, install, base, fixed, released = fixed, waitUntilFree}, connect = spawn) {
+  const program = patchProgram(base,fixed,released);
   const paths = patchFiles.join(' ');
   const validate = checkRemote + `\nfor f in ${paths}; do test -f "$f" && test ! -L "$f" || exit 1; done
 grep -q 'export async function recordPublication' agent/history.mjs || { echo 'Histórico da VPS incompatível com a rotina de Página.'; exit 1; }`;

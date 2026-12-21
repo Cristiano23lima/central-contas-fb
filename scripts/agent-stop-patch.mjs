@@ -12,10 +12,13 @@ export function requireProfileVisit(report) {
 
 `;
 
-export function patchStop(installed, original, fixed) {
+// released é o agente da última publicação. Seus blocos, já instalados na
+// VPS, são aceitos como versão anterior dos blocos alterados desde então.
+export function patchStop(installed, original, fixed, released = fixed) {
   const lf = text => text.replaceAll('\r\n', '\n');
   const base = lf(original);
   const target = lf(fixed);
+  const prior = lf(released);
   let source = lf(installed);
   const single = source.includes('await runSession(plan);');
   const parallel = source.includes('const activeSessions = new Map();');
@@ -31,7 +34,8 @@ export function patchStop(installed, original, fixed) {
     return text.slice(i,j);
   };
   function change(name, before, after, previous) {
-    if (previous && source.includes(previous)) before = previous;
+    const known = [previous].flat().filter(text => text && text !== after && source.includes(text));
+    if (known.length) before = known[0];
     if (source.split(after).length === 2 && !source.includes(before)) return;
     if (source.split(before).length !== 2 || source.includes(after)) {
       throw Error(`Bloco incompatível ou duplicado no agente: ${name}.`);
@@ -51,18 +55,24 @@ export function patchStop(installed, original, fixed) {
   }
 
   const session = 'async function runSession(plan)';
-  let helpers = block(target, '// O relatório usa o mesmo started_at', session);
-  if (legacy) {
-    helpers = helpers.replace('activities: report.serialize()', 'activities: report')
-      .replace("report.push(error, 'error');","report.push(error);");
-  }
-  const withoutPage = helpers.slice(0,helpers.indexOf('export async function runPageStage'))
-    .replace('    page_proof: plan.page_proof,\n','').replace('error || result.failed ?', 'error ?');
-  change('fechamento', block(base,'async function startProfile(',session), helpers,withoutPage);
+  const helperBlocks = text => {
+    let helpers = block(text, '// O relatório usa o mesmo started_at', session);
+    if (legacy) {
+      helpers = helpers.replace('activities: report.serialize()', 'activities: report')
+        .replace("report.push(error, 'error');","report.push(error);");
+    }
+    const withoutPage = helpers.slice(0,helpers.indexOf('export async function runPageStage'))
+      .replace('    page_proof: plan.page_proof,\n','').replace('error || result.failed ?', 'error ?');
+    return [helpers, withoutPage];
+  };
+  const [helpers, withoutPage] = helperBlocks(target);
+  change('fechamento', block(base,'async function startProfile(',session), helpers,
+    [withoutPage, ...helperBlocks(prior)]);
   const connect = '    browser = await puppeteer.connect(';
   const limits = '    const protocolTimeout = ';
   const duration = '    const duration = rand(';
-  change('abertura', block(base,'  let browser;',connect),block(target,'  let browser, opened',limits));
+  const opening = '  let browser, opened';
+  change('abertura', block(base,'  let browser;',connect),block(target,opening,limits),block(prior,opening,limits));
   const originalConnection = block(base,connect,duration);
   const priorConnection = originalConnection.replace('defaultViewport: null','defaultViewport: null, protocolTimeout: 45000');
   change('conexão',originalConnection,legacy ? priorConnection : block(target,limits,duration),legacy ? null : priorConnection);
