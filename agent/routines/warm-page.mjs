@@ -20,6 +20,10 @@ export function pageControl(action, id, name, text, selfId) {
   const proof = (root,selector) => [...root.querySelectorAll(selector)].filter(shown);
   const label = el => norm(el.getAttribute('aria-label') || el.innerText);
   const button = (root,rx) => one(select(root,'button,[role="button"]').filter(el => rx.test(label(el))));
+  // O título pode estar num cabeçalho ou só no rótulo da própria janela.
+  const titles = root => [...select(root,'h1,h2,[role="heading"]').map(label), norm(root.getAttribute?.('aria-label')),
+    ...(root.getAttribute?.('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+      .map(ref => norm(document.getElementById(ref)?.innerText))].filter(Boolean);
   function facebook(href) {
     try {
       const url = new URL(href);
@@ -66,6 +70,22 @@ export function pageControl(action, id, name, text, selfId) {
   const centers = links.map(a=>facebook(a.href)).filter(u=>u && /^\/\d+\/ad_center\/?$/.test(u.pathname));
   const correctCenter = centers.length === 1 && centers[0].pathname.split('/')[1] === id && !centers[0].searchParams.has('id');
   const direct = actors.length === 1 && target(actors[0].href);
+  if (action === 'switch') {
+    // Quem acabou de criar a Página continua agindo como a pessoa. A Página
+    // mostra então “Troque para a Página de <nome>…” com um botão, na área
+    // principal e no menu lateral (visto no AdsPower, FB-007, 22/12/2026).
+    if (direct || correctCenter) return explain ? 'Página já ativa' : true;
+    const offer = /^(trocar|alternar|mudar)( agora)?$|^switch( now)?$|^cambiar( ahora)?$|^changer( maintenant)?$|^passa( ora)?$/;
+    const cites = el => {
+      let card = el.parentElement;
+      while (card && norm(card.innerText) === norm(el.innerText)) card = card.parentElement;
+      const text = norm(card?.innerText);
+      return text.length < 300 && text.includes(norm(name));
+    };
+    const found = [main,...select(document,'nav,[role="navigation"]')]
+      .map(root => one(select(root,'button,[role="button"]').filter(el => offer.test(label(el)) && cites(el)))).find(Boolean);
+    return found ? (explain ? 'ok' : found) : no('botão de troca para a Página ausente');
+  }
   if ((actors.length && !direct) || (centers.length && !correctCenter)) return action === 'identify' ? 'conflict' : no('perfil ativo é outro');
   if (!direct) {
     const account = one(proof(banner,'button,[role="button"]').filter(el =>
@@ -132,8 +152,12 @@ export function pageControl(action, id, name, text, selfId) {
     if (!modal) return no('aviso ausente');
     const words = norm(modal.innerText);
     if (words.length < 15 || /\boriginal\b/.test(words) || /^(postando|publicando|posting|publishing)\b/.test(words)) return no('janela que não é aviso');
+    // A primeira troca para uma Página nova abre uma janela de boas-vindas sem
+    // botão de fechar. “Usar Página” a encerra com as opções como estão.
+    const welcome = /^(bem-vind[oa](\(a\))? à sua nova página|welcome to your new page)!?$/;
     const close = button(modal,/^(agora não|not now|ahora no|pas maintenant|non ora|pular|skip|omitir)$/) ||
-      button(modal,/^(fechar|close|cerrar|fermer|chiudi)$/);
+      button(modal,/^(fechar|close|cerrar|fermer|chiudi)$/) ||
+      (titles(modal).some(s => welcome.test(s)) && button(modal,/^(usar página|use page)$/));
     if (!close) return no('aviso sem botão de fechar');
     if (explain) return 'ok';
     const heading = select(modal,'h1,h2,h3,[role="heading"]').map(el => (el.innerText || '').trim()).find(Boolean);
@@ -143,10 +167,7 @@ export function pageControl(action, id, name, text, selfId) {
   const editors = ['editor','publish'].includes(action) ? dialogs.filter(editable) : [];
   const dialog = editors.length ? one(editors) : one(dialogs) || (composing && !dialogs.length && main);
   if (!dialog) return no(editors.length > 1 ? 'mais de uma janela com editor' : dialogs.length > 1 ? 'mais de uma janela' : 'janela ausente');
-  // O título pode estar num cabeçalho ou só no rótulo da própria janela.
-  const title = [...select(dialog,'h1,h2,[role="heading"]').map(label), norm(dialog.getAttribute?.('aria-label')),
-    ...(dialog.getAttribute?.('aria-labelledby') || '').split(/\s+/).filter(Boolean)
-      .map(ref => norm(document.getElementById(ref)?.innerText))].filter(Boolean);
+  const title = titles(dialog);
   if (action === 'query' || action === 'results') {
     if (!title.some(s=>s.includes(norm(name)) || searchPage.test(s) || /^(pesquisar|search|buscar|rechercher|cerca)\b/.test(s))) {
       return no('janela de pesquisa não reconhecida');
@@ -195,6 +216,40 @@ export function pageControl(action, id, name, text, selfId) {
     return true;
   }
   return no('ação desconhecida');
+}
+
+// Executada no documento. O menu da conta fica na barra superior, igual em
+// todas as telas do Facebook. Só lê ou devolve um controle. Nunca clica.
+export function accountControl(action, name) {
+  if (location.origin !== 'https://www.facebook.com') return false;
+  const norm = s => (s || '').normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase();
+  const visible = el => el.getClientRects().length && el.checkVisibility({visibilityProperty:true,opacityProperty:true}) &&
+    !el.closest('[aria-hidden="true"]');
+  const select = (root,selector) => [...root.querySelectorAll(selector)].filter(visible);
+  const one = list => list.length === 1 ? list[0] : false;
+  const label = el => norm(el.getAttribute('aria-label') || el.innerText);
+  const path = a => { try { return new URL(a.href).pathname; } catch { return ''; } };
+  const banner = document.querySelector('[role="banner"]') || document.querySelector('header');
+  if (!banner) return false;
+  // A barra da pessoa tem Amigos, Marketplace e Grupos. A de uma Página tem a
+  // Central de Anúncios dela (vistas no AdsPower, FB-007, 22/12/2026).
+  const paths = select(banner,'a[href]').map(path);
+  const person = paths.some(p => /^\/(friends|marketplace|groups)\/?$/.test(p)) && !paths.some(p => /^\/\d+\/ad_center\/?$/.test(p));
+  if (action === 'person') return person;
+  if (action === 'button') return one(select(banner,'button,[role="button"]').filter(el =>
+    /^(conta, seu perfil|account, your profile|cuenta, tu perfil|compte, votre profil|account, il tuo profilo)$/.test(label(el))));
+  const menu = one(select(document,'[role="dialog"]').filter(el =>
+    /^(seu perfil|your profile|tu perfil|votre profil|il tuo profilo)$/.test(norm(el.getAttribute('aria-label')))));
+  if (!menu) return false;
+  if (action === 'menu') return true;
+  if (action === 'name') {
+    const own = person && one(select(menu,'a[href]').filter(a => /^\/me\/?$/.test(path(a))));
+    return own ? own.innerText.normalize('NFC').trim().replace(/\s+/g,' ') : false;
+  }
+  // O menu lista a pessoa e as outras Páginas dela. Só serve o nome exato.
+  if (action === 'choose' && norm(name)) return one(select(menu,'button,[role="button"]').filter(el =>
+    ['trocar para ','alternar para ','mudar para ','switch to ','cambiar a ','passer à ','passa a '].some(verb => label(el) === verb + norm(name))));
+  return false;
 }
 
 // Executada no documento. Sem before, conta os posts com o texto. Com before,
@@ -288,7 +343,7 @@ export function visibleControls(name) {
 }
 
 const steps = {
-  search: 'Botão de pesquisa da Página', searchmenu: 'Item Pesquisar do menu da Página', query: 'Campo de pesquisa da Página',
+  switch: 'Botão de troca para a Página', search: 'Botão de pesquisa da Página', searchmenu: 'Item Pesquisar do menu da Página', query: 'Campo de pesquisa da Página',
   results: 'Resultado da pesquisa', post: 'Caixa de publicação', editor: 'Editor da publicação', publish: 'Botão Publicar',
   original: 'Opção Postar original', followup: 'Conclusão da publicação'
 };
@@ -310,6 +365,17 @@ async function describe(page, report, error, proof, text = null) {
   const reason = typeof why === 'string' && why && why !== 'ok' ? ' (motivo: ' + why + ')' : '';
   const screen = typeof seen === 'string' && seen ? '. Na tela: ' + seen : '';
   if (reason || screen) report.push(steps[step] + ' não apareceu' + reason + screen, 'diagnostic');
+}
+
+// Sem isto, a falha da FB-007 e da FB-008 (22/12/2026) não dizia o que havia
+// na tela. Fora da Página nada é anotado: poderia ser o perfil pessoal.
+async function describeActor(page, {id,name}, report) {
+  if (pageId(page.url()) !== id) return;
+  const why = await Promise.resolve().then(() => page.evaluate(pageControl,'?identify',id,name)).catch(() => '');
+  const seen = await Promise.resolve().then(() => page.evaluate(visibleControls,name)).catch(() => '');
+  const reason = typeof why === 'string' && why ? ' (motivo: ' + why + ')' : '';
+  const screen = typeof seen === 'string' && seen ? '. Na tela: ' + seen : '';
+  if (reason || screen) report.push('Página não confirmada como perfil ativo' + reason + screen, 'diagnostic');
 }
 
 async function confirmActor(page, {id,name}) {
@@ -353,7 +419,8 @@ async function confirmActor(page, {id,name}) {
 async function element(page,action,proof,timeout=5000) {
   let handle;
   try {
-    handle = await page.waitForFunction(pageControl,{timeout},action,proof.id,proof.name,null,proof.selfId);
+    // Sem polling, a espera depende de quadros e nunca termina com a aba sem desenho.
+    handle = await page.waitForFunction(pageControl,{timeout,polling:250},action,proof.id,proof.name,null,proof.selfId);
   } catch (cause) {
     throw Object.assign(missing(action),{cause});
   }
@@ -362,7 +429,19 @@ async function element(page,action,proof,timeout=5000) {
   return el;
 }
 
+// O pedido de notificações surge segundos depois da troca de perfil e fecha o
+// menu que estava aberto (visto no AdsPower, FB-007, 22/12/2026). Fechado o
+// aviso, a pesquisa recomeça uma vez.
 async function search(page, proof, term, report) {
+  try {
+    await searchOnce(page,proof,term,report);
+  } catch (error) {
+    if (!await dismissNotices(page,proof,report)) throw error;
+    await searchOnce(page,proof,term,report);
+  }
+}
+
+async function searchOnce(page, proof, term, report) {
   await press(page,await control(page,'search',proof,report));
   let field;
   try {
@@ -375,7 +454,7 @@ async function search(page, proof, term, report) {
   await write(page,field,term);
   await enter(page,field);
   try {
-    await page.waitForFunction(pageControl,{timeout:6500},'results',proof.id,proof.name,term,proof.selfId);
+    await page.waitForFunction(pageControl,{timeout:6500,polling:250},'results',proof.id,proof.name,term,proof.selfId);
   } catch (cause) {
     throw Object.assign(missing('results'),{cause});
   }
@@ -413,6 +492,76 @@ async function publishState$(page,text,timeout) {
   } catch {
     return null;
   }
+}
+
+// A troca recarrega a tela, e uma leitura nesse instante falha. Tente de novo.
+async function becomes(page, tries, fn, ...args) {
+  for (let n = 0; n < tries; n++) {
+    await pause(500);
+    const value = await Promise.resolve().then(() => page.evaluate(fn,...args)).catch(() => false);
+    if (value && value !== 'conflict') return true;
+  }
+  return false;
+}
+
+// Um clique abre o menu da conta e outro, no mesmo botão, fecha.
+async function toggleAccountMenu(page) {
+  const button = (await page.waitForFunction(accountControl,{timeout:5000,polling:250},'button')).asElement();
+  await press(page,button);
+}
+
+// O nome serve só para achar a pessoa na volta. Ele não vai para o histórico.
+async function personName(page) {
+  try {
+    await toggleAccountMenu(page);
+    const handle = await page.waitForFunction(accountControl,{timeout:5000,polling:250},'name');
+    try { return await handle.jsonValue(); } finally { await handle.dispose(); }
+  } catch {
+    return null;
+  } finally {
+    // A tecla Esc ficaria presa com a aba sem desenho. O clique não fica.
+    if (await page.evaluate(accountControl,'menu').catch(() => false)) await toggleAccountMenu(page).catch(() => {});
+    await pause(700);
+  }
+}
+
+// Quem acabou de criar a Página continua agindo como a pessoa. Troca pelo
+// botão da própria Página. Se ela já está ativa, ou sem o botão, nada é
+// clicado, e a conferência seguinte decide se a sessão continua. Devolve o
+// nome da pessoa quando há para quem voltar.
+async function becomePage(page, {id,name}, report) {
+  let person = null;
+  try {
+    const handle = await page.waitForFunction(pageControl,{timeout:8000,polling:250},'switch',id,name);
+    if (!handle.asElement()) return null;
+    person = await personName(page);
+    if (!person) report.push('Perfil pessoal não identificado antes da troca. A Página continuará ativa neste navegador.', 'diagnostic');
+    report.push('Clique para trocar do perfil pessoal para a Página', 'attempt');
+    await press(page,await element(page,'switch',{id,name}));
+    if (await becomes(page,40,pageControl,'identify',id,name)) report.push('Página ativa no lugar do perfil pessoal', 'confirmed');
+  } catch { /* A conferência do perfil ativo decide. */ }
+  return person;
+}
+
+// Os últimos dias do plano e a criação do BM usam o perfil pessoal. A falha
+// da volta não desfaz o que a sessão já confirmou na Página. Um aviso que
+// surge com o menu aberto fecha o menu, por isso há uma segunda tentativa.
+async function becomePerson(page, person, {id,name}, report) {
+  if (await page.evaluate(accountControl,'person').catch(() => false)) return;
+  for (let n = 0; n < 2; n++) {
+    try {
+      await visitPage(page,pageLink(id),report,'Página antes de voltar ao perfil pessoal',1000,pageRenderWait);
+      if (!await page.evaluate(accountControl,'person')) {
+        await dismissNotices(page,{id,name,selfId:id},report);
+        await toggleAccountMenu(page);
+        await press(page,(await page.waitForFunction(accountControl,{timeout:5000,polling:250},'choose',person)).asElement());
+        if (!await becomes(page,40,accountControl,'person')) continue;
+      }
+      report.push('Perfil pessoal ativo de novo', 'confirmed');
+      return;
+    } catch { /* A segunda tentativa recomeça na Página. */ }
+  }
+  report.push('Não foi possível voltar para o perfil pessoal. A Página continua ativa neste navegador.', 'failed_recovery');
 }
 
 // Espera o resultado de Postar. Nunca sai da tela antes do fim do envio.
@@ -504,7 +653,22 @@ export default async function warmPage(page,plan,report,proof,authorize) {
   if (!proof?.managed || !proof.admin || !proof.id || pageId(page.url()) !== proof.id) {
     throw Error('Página não confirmada. Nenhuma ação foi executada.');
   }
-  const actor = await confirmActor(page,proof);
+  const person = await becomePage(page,proof,report);
+  try {
+    return await actAsPage(page,plan,report,proof,authorize);
+  } finally {
+    if (person) await becomePerson(page,person,proof,report);
+  }
+}
+
+async function actAsPage(page,plan,report,proof,authorize) {
+  let actor;
+  try {
+    actor = await confirmActor(page,proof);
+  } catch (error) {
+    await describeActor(page,proof,report);
+    throw error;
+  }
   if (!await ensureRendering(page)) {
     report.push('A aba do Dolphin não está sendo exibida. Cliques e digitação feitos pelo documento.', 'diagnostic');
   }
