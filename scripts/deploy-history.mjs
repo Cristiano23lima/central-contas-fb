@@ -27,7 +27,7 @@ const base = path => execFileSync('git', ['show', '868521f:' + path]);
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 // Commit do warm.mjs publicado por último na VPS. Ao publicar uma nova versão
 // do agente, troque pelo commit dela antes da alteração seguinte.
-const releasedAgent = '8237fc1';
+const releasedAgent = '00d1800';
 // Also accept the LF-normalized files installed by the first history release.
 const previous = {
   'agent/history.mjs': '8828d497550599d1932371caee7f614bc5b865374de7039f2dc2861be9ca78a1',
