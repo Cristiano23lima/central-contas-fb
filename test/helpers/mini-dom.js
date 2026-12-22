@@ -32,8 +32,9 @@ export function el(tag, attrs = {}, ...content) {
     get href() { return own.href; },
     get disabled() { return 'disabled' in own; },
     getAttribute: name => own[name] ?? null,
-    getClientRects: () => [1],
+    getClientRects: () => node.closest('[data-hidden]') ? [] : [1],
     checkVisibility: () => true,
+    contains(other) { for (let at = other; at; at = at.parentElement) if (at === node) return true; return false; },
     closest(selector) {
       for (let at = node; at; at = at.parentElement) if (matches(at, selector)) return at;
       return null;

@@ -41,7 +41,7 @@ export function pageControl(action, id, name, text, selfId) {
   // Página. Ali só valem as ações do editor, e a barra superior continua
   // obrigada a confirmar a Página como perfil ativo.
   const route = facebook(location.href);
-  const composing = !!route && /^\/post\/create\/?$/.test(route.pathname) && ['editor','publish','original','dismiss'].includes(action);
+  const composing = !!route && /^\/post\/create\/?$/.test(route.pathname) && ['editor','next','publish','original','dismiss','notice'].includes(action);
   // A pesquisa interna abre /profile/<id>/search/?q=<termo>, com o ID da
   // Página no endereço (conferido no Dolphin em 20/12/2026). Ali só vale
   // conferir os resultados.
@@ -133,10 +133,15 @@ export function pageControl(action, id, name, text, selfId) {
     return explain ? (item ? 'ok' : menu ? 'item Pesquisar ausente' : 'menu ausente') : item;
   }
   const editable = root => select(root,'[role="textbox"][contenteditable="true"]').length > 0;
+  // As janelas do próprio editor não são avisos, mesmo sem o campo de texto:
+  // carregando, ele só tem o título e “Fechar” (FB-008, 22/12/2026).
+  const composer = /^(criar (uma )?(publicação|post)|create (a )?post|crear (una )?(publicación|post)|créer une publication|crea (un )?post)$/;
+  const finishing = /^(configurações do post|post settings|configuración de la publicación|paramètres de la publication|impostazioni del post)$/;
+  const notices = dialogs.filter(d => !editable(d) && !titles(d).some(s => composer.test(s) || finishing.test(s)));
   if (action === 'original') {
     // Depois de Postar, o Facebook pode perguntar qual versão publicar. Só a
     // opção do texto original é aceita, numa janela sem editor.
-    const modal = one(dialogs.filter(d => !editable(d)));
+    const modal = one(notices);
     const choice = modal && one(select(modal,'button,[role="button"]').filter(el => /\boriginal\b/.test(label(el)) &&
       /^(postar|publicar|post|publish|share|compartilhar|publier|pubblica)\b/.test(label(el))));
     if (!choice) return no('opção Postar original ausente');
@@ -144,11 +149,11 @@ export function pageControl(action, id, name, text, selfId) {
     choice.click();
     return true;
   }
-  if (action === 'dismiss') {
+  if (action === 'dismiss' || action === 'notice') {
     // Avisos do Facebook, como o de adicionar um botão do WhatsApp, são só
     // fechados, nunca aceitos. Janela com editor, ainda carregando, com a
     // escolha do texto original ou do envio em andamento fica como está.
-    const modal = one(dialogs.filter(d => !editable(d)));
+    const modal = one(notices);
     if (!modal) return no('aviso ausente');
     const words = norm(modal.innerText);
     if (words.length < 15 || /\boriginal\b/.test(words) || /^(postando|publicando|posting|publishing)\b/.test(words)) return no('janela que não é aviso');
@@ -161,10 +166,31 @@ export function pageControl(action, id, name, text, selfId) {
     if (!close) return no('aviso sem botão de fechar');
     if (explain) return 'ok';
     const heading = select(modal,'h1,h2,h3,[role="heading"]').map(el => (el.innerText || '').trim()).find(Boolean);
-    close.click();
+    if (action === 'dismiss') close.click();
     return (heading || (modal.innerText || '').trim()).replace(/\s+/g,' ').slice(0,80);
   }
-  const editors = ['editor','publish'].includes(action) ? dialogs.filter(editable) : [];
+  // Em algumas Páginas o editor tem duas telas: “Avançar” leva a
+  // “Configurações do post”, com a prévia do texto e o “Postar”. Ali o editor
+  // fica vazio e fora da tela, e a prova do texto é a prévia (visto no
+  // AdsPower, FB-008, 22/12/2026).
+  const send = root => {
+    const publish = button(root,/^(publicar|post|postar|publier|pubblica)$/);
+    if (!publish) return no('botão Postar ausente ou repetido');
+    if (explain) return 'ok';
+    if (action === 'publish') publish.click();
+    return true;
+  };
+  const settings = ['next','publish'].includes(action) && one(dialogs.filter(d => !d.parentElement?.closest('[role="dialog"]') &&
+    titles(d).some(s => finishing.test(s))));
+  if (settings) {
+    if (!select(settings,'*').some(el => norm(el.innerText) === norm(text))) return no('prévia diferente do texto do aquecimento');
+    // “Turbinar post” vira anúncio pago. Só publica com tudo desligado.
+    if ([...settings.querySelectorAll('[role="switch"],input[type="checkbox"]')].some(el => el.checked || el.getAttribute('aria-checked') === 'true')) {
+      return no('opção ligada nas configurações do post');
+    }
+    return send(settings);
+  }
+  const editors = ['editor','next','publish'].includes(action) ? dialogs.filter(editable) : [];
   const dialog = editors.length ? one(editors) : one(dialogs) || (composing && !dialogs.length && main);
   if (!dialog) return no(editors.length > 1 ? 'mais de uma janela com editor' : dialogs.length > 1 ? 'mais de uma janela' : 'janela ausente');
   const title = titles(dialog);
@@ -181,7 +207,6 @@ export function pageControl(action, id, name, text, selfId) {
   // que não existe em comentários nem em mensagens. Um título diferente bloqueia.
   // Com o editor vazio, o Facebook desativa esse botão (editor em página
   // inteira na VPS, sessão 66): ele só prova, nunca é clicado, e vale desativado.
-  const composer = /^(criar (uma )?(publicação|post)|create (a )?post|crear (una )?(publicación|post)|créer une publication|crea (un )?post)$/;
   const draft = /^(salvar como rascunho|save as draft|guardar como borrador|enregistrer comme brouillon|salva come bozza)$/;
   const drawn = [...dialog.querySelectorAll('button,[role="button"]')].filter(el => el.getClientRects().length &&
     el.checkVisibility({visibilityProperty:true,opacityProperty:true}) && !el.closest('[aria-hidden="true"],article,[role="article"],[role="feed"]'));
@@ -207,15 +232,11 @@ export function pageControl(action, id, name, text, selfId) {
     ![...(el.children || [])].some(child => label(child) === norm(name)))) return no('nome da Página ausente na janela');
   // Um rascunho anterior é substituído pelo texto do aquecimento.
   if (action === 'editor') return explain ? 'ok' : editor;
-  if (action === 'publish') {
-    if (norm(editor.innerText) !== norm(text)) return no('texto do editor diferente do texto do aquecimento');
-    const publish = button(dialog,/^(publicar|post|postar|publier|pubblica)$/);
-    if (!publish) return no('botão Postar ausente ou repetido');
-    if (explain) return 'ok';
-    publish.click();
-    return true;
-  }
-  return no('ação desconhecida');
+  if (!['next','publish'].includes(action)) return no('ação desconhecida');
+  if (norm(editor.innerText) !== norm(text)) return no('texto do editor diferente do texto do aquecimento');
+  // 'next' devolve o Avançar, ou true quando o Postar já está na tela.
+  const next = action === 'next' && button(dialog,/^(avançar|next|siguiente|suivant|avanti)$/);
+  return next ? (explain ? 'ok' : next) : send(dialog);
 }
 
 // Executada no documento. O menu da conta fica na barra superior, igual em
@@ -294,16 +315,20 @@ export function publishState(text) {
   const front = el => !el.closest('[aria-hidden="true"]');
   const label = el => norm(el.getAttribute('aria-label') || el.innerText);
   const textbox = '[role="textbox"][contenteditable="true"]';
-  const modals = [...document.querySelectorAll('[role="dialog"],[role="alertdialog"]')].filter(el => visible(el) && !el.querySelector(textbox));
+  const windows = [...document.querySelectorAll('[role="dialog"],[role="alertdialog"]')].filter(visible);
+  // Na segunda tela do editor o campo já está vazio: só a janela “Criar post”
+  // mostra que ele continua aberto. O que está dentro dela não é aviso.
+  const composers = windows.filter(el => /^(criar (uma )?(publicação|post)|create (a )?post|crear (una )?(publicación|post)|créer une publication|crea (un )?post)$/
+    .test(norm(el.getAttribute('aria-label'))));
+  const modals = windows.filter(el => !el.querySelector(textbox) && !composers.some(c => c === el || c.contains(el)));
   if (modals.some(m => [...m.querySelectorAll('button,[role="button"]')].some(el => visible(el) && /\boriginal\b/.test(label(el))))) return 'choice';
   const sending = /^(postando|publicando|posting|publishing|publicación en curso)…?\.{0,3}$/;
   const indicators = [...document.querySelectorAll('span,[role="status"],[role="progressbar"]')]
     .filter(el => visible(el) && sending.test(norm(el.innerText)));
   const notice = modals.some(m => front(m) && norm(m.innerText).length >= 15 && !/^(postando|publicando|posting|publishing)\b/.test(norm(m.innerText)));
   const held = notice && !indicators.some(front);
-  if ([...document.querySelectorAll(textbox)].some(el => norm(el.innerText) === norm(text))) return held ? 'modal' : false;
-  if (indicators.length) return held ? 'modal' : false;
-  return 'done';
+  const editing = composers.length || [...document.querySelectorAll(textbox)].some(el => norm(el.innerText) === norm(text));
+  return editing || indicators.length ? (held ? 'modal' : false) : 'done';
 }
 
 // Executada no documento quando um controle não aparece. Lista só rótulos de
@@ -344,7 +369,8 @@ export function visibleControls(name) {
 
 const steps = {
   switch: 'Botão de troca para a Página', search: 'Botão de pesquisa da Página', searchmenu: 'Item Pesquisar do menu da Página', query: 'Campo de pesquisa da Página',
-  results: 'Resultado da pesquisa', post: 'Caixa de publicação', editor: 'Editor da publicação', publish: 'Botão Publicar',
+  results: 'Resultado da pesquisa', post: 'Caixa de publicação', editor: 'Editor da publicação',
+  next: 'Botão Postar ou Avançar', publish: 'Botão Publicar',
   original: 'Opção Postar original', followup: 'Conclusão da publicação'
 };
 const missing = step => Error('Controle da Página ausente: ' + step);
@@ -431,12 +457,15 @@ async function element(page,action,proof,timeout=5000) {
 
 // O pedido de notificações surge segundos depois da troca de perfil e fecha o
 // menu que estava aberto (visto no AdsPower, FB-007, 22/12/2026). Fechado o
-// aviso, a pesquisa recomeça uma vez.
+// aviso, a pesquisa recomeça uma vez. Um aviso preso some ao reabrir a Página.
 async function search(page, proof, term, report) {
   try {
     await searchOnce(page,proof,term,report);
   } catch (error) {
-    if (!await dismissNotices(page,proof,report)) throw error;
+    const closed = await dismissNotices(page,proof,report);
+    if (await notice(page,proof)) {
+      if (!await visitPage(page,pageLink(proof.id),report,'Reabrir a Página para sair do aviso',1000,pageRenderWait)) throw error;
+    } else if (!closed) throw error;
     await searchOnce(page,proof,term,report);
   }
 }
@@ -462,15 +491,25 @@ async function searchOnce(page, proof, term, report) {
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-// Fecha avisos que cobrem a Página, como o do botão do WhatsApp.
+const notice = (page,proof,action = 'notice') =>
+  page.evaluate(pageControl,action,proof.id,proof.name,null,proof.selfId).catch(() => false);
+
+// Fecha avisos que cobrem a Página, como o do botão do WhatsApp. Só conta o
+// que saiu da tela: as boas-vindas da FB-008 continuaram abertas depois do
+// clique, com a janela do navegador coberta (22/12/2026).
 async function dismissNotices(page,proof,report) {
   let closed = 0;
   for (let n = 0; n < 3; n++) {
-    const notice = await page.evaluate(pageControl,'dismiss',proof.id,proof.name,null,proof.selfId).catch(() => false);
-    if (typeof notice !== 'string' || !notice) break;
-    report.push('Aviso fechado: ' + notice, 'dismissed');
-    closed++;
+    const name = await notice(page,proof,'dismiss');
+    if (typeof name !== 'string' || !name) break;
     await pause(1000);
+    for (let wait = 0; wait < 6 && await notice(page,proof) === name; wait++) await pause(500);
+    if (await notice(page,proof) === name) {
+      report.push('Aviso que não fechou com o clique: ' + name, 'diagnostic');
+      break;
+    }
+    report.push('Aviso fechado: ' + name, 'dismissed');
+    closed++;
   }
   return closed;
 }
@@ -614,6 +653,26 @@ async function findPost(page, text, before, steps = 16) {
   return false;
 }
 
+// Deixa o Postar pronto na tela. No editor em duas telas, passa pelo Avançar,
+// que ainda não publica nada e pode ser repetido. Com a janela do navegador
+// coberta, o Facebook não muda de tela (FB-008, 22/12/2026), e a publicação
+// para aqui sem ser enviada.
+async function finalScreen(page,proof,text) {
+  for (let n = 0; n < 4; n++) {
+    await pause(1500);
+    let handle;
+    try {
+      handle = await page.waitForFunction(pageControl,{timeout:8000,polling:250},'next',proof.id,proof.name,text,proof.selfId);
+    } catch (cause) {
+      throw Object.assign(missing('next'),{cause});
+    }
+    const next = handle.asElement();
+    if (!next) return;
+    await press(page,next);
+  }
+  throw missing('next');
+}
+
 async function post(page,proof,text,report,authorize) {
   // Contar antes de abrir o editor, que pode sair do endereço da Página.
   const before = await page.evaluate(pagePosts,text,null);
@@ -622,6 +681,7 @@ async function post(page,proof,text,report,authorize) {
   const draft = await Promise.resolve().then(() => editor.evaluate(node => !!(node.innerText || '').trim())).catch(() => false);
   if (draft === true) report.push('O editor já tinha um rascunho. Ele foi substituído pelo texto do aquecimento.', 'diagnostic');
   await write(page,editor,text,{replace:draft === true});
+  await finalScreen(page,proof,text);
   await authorize();
   if (!await page.evaluate(pageControl,'publish',proof.id,proof.name,text,proof.selfId)) throw missing('publish');
   report.push('Clique em Publicar', 'attempt');

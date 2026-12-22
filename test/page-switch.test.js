@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createReport } from '../agent/history.mjs';
 import { inspectDocument } from '../agent/navigation.mjs';
-import warmPage, { accountControl, pageControl, pagePosts } from '../agent/routines/warm-page.mjs';
+import warmPage, { accountControl, pageControl, pagePosts, publishState } from '../agent/routines/warm-page.mjs';
 import { pageLink, pageRenders } from '../agent/routines/create-page.mjs';
 import { documentOf, el } from './helpers/mini-dom.js';
 
@@ -34,17 +34,19 @@ const welcomeNotice = (use, attrs, title = 'Bem-vindo(a) à sua nova Página!') 
 // Navegador de mentira com o estado do Facebook. options muda o que ele faz.
 function facebook(t, options = {}) {
   const state = { actor: 'person', address: home, notices: [], menu: false, more: false, search: false, typed: '',
-    composer: false, text: '', posts: [], steps: [], firstSwitch: true, ...options };
+    composer: false, settings: false, text: '', posts: [], steps: [], firstSwitch: true, pending: null, ...options };
   const step = text => state.steps.push(text);
-  const reload = () => Object.assign(state, { menu: false, more: false, search: false, typed: '', composer: false, text: '' });
+  const reload = () => Object.assign(state, { menu: false, more: false, search: false, typed: '', composer: false, settings: false, text: '' });
   const become = who => () => {
     step(who === 'person' ? 'trocar para a pessoa' : 'trocar para a Página' + (state.menu ? ' com o menu aberto' : ''));
     if (who === 'person' && state.returns === false) return;
     state.actor = who;
     reload();
-    if (who === pageIdFb && state.firstSwitch) state.notices = ['push', 'welcome'];
+    // Os avisos da primeira troca surgem na tela seguinte, não na hora.
+    if (who === pageIdFb && state.firstSwitch) state.pending = ['push', 'welcome'];
   };
-  const close = name => () => { step('fechar ' + name); state.notices = state.notices.filter(n => n !== name); };
+  const close = name => () => { step('fechar ' + name); if (state.stuck !== name) state.notices = state.notices.filter(n => n !== name); };
+  const publish = () => { step('postar'); state.posts.push(state.text); reload(); };
 
   function screen() {
     const asPerson = state.actor === 'person';
@@ -87,9 +89,20 @@ function facebook(t, options = {}) {
           reload();
           state.address = `https://www.facebook.com/profile/${pageIdFb}/search/?q=` + encodeURIComponent(term);
         } })));
-    if (state.composer) windows.push(el('div', { role: 'dialog', 'aria-label': 'Criar post' }, el('span', {}, pageName),
+    // Editor da FB-007, com o Postar na mesma tela, ou o da FB-008, com Avançar.
+    if (state.composer && !state.settings) windows.push(el('div', { role: 'dialog', 'aria-label': 'Criar post' }, el('h2', {}, 'Criar post'), el('span', {}, pageName),
       el('div', { role: 'textbox', contenteditable: 'true', ontype: text => { state.text = text; } }, state.text),
-      button('Postar', () => { step('postar'); state.posts.push(state.text); reload(); })));
+      ...(state.twoScreens ? [
+        el('div', { role: 'dialog', 'aria-label': 'Criar post' }, el('h2', {}, 'Criar post'), button('Fechar diálogo do compositor')),
+        button('Avançar', () => { step('avançar'); state.settings = !state.covered; }, state.text ? {} : { 'aria-disabled': 'true' })
+      ] : [button('Postar', publish)])));
+    if (state.composer && state.settings) windows.push(el('div', { role: 'dialog', 'aria-label': 'Criar post' }, el('h2', {}, 'Configurações do post'),
+      el('div', { role: 'dialog', 'aria-label': 'Configurações do post' }, el('h2', {}, 'Configurações do post'), button('Voltar')),
+      el('div', {}, el('span', {}, 'Prévia do post'), el('div', {}, state.preview ?? state.text)),
+      button('Público do post Público'), button('Opções de programação Publique agora'), button('Compartilhar no story Desativado'),
+      el('input', { role: 'switch', 'aria-label': 'Turbinar post', 'aria-checked': String(!!state.boost) }),
+      button('Salvar post como rascunho'), button('Postar', publish),
+      el('div', { 'aria-hidden': 'true', 'data-hidden': '' }, el('div', { role: 'textbox', contenteditable: 'true' }))));
     const front = state.notices.map((name, i) => (name === 'push' ? pushNotice : welcomeNotice)(close(name), i ? { 'aria-hidden': 'true' } : {}));
     return el('body', {}, el('div', covered, banner, nav, main, ...windows), ...front);
   }
@@ -112,6 +125,8 @@ function facebook(t, options = {}) {
     url: () => state.address,
     async goto(url) {
       reload();
+      state.notices = state.pending || state.notices.filter(name => name !== state.stuck);
+      state.pending = null;
       state.address = !/\/me\/$/.test(url) ? url : state.actor === 'person' ? pageLink('100000000000001') : pageLink(state.actor);
       step('abrir ' + (state.address === home ? 'Página' : 'outro endereço'));
       return { status: () => 200, url: () => state.address, request: () => ({ redirectChain: () => [] }) };
@@ -257,6 +272,96 @@ test('aviso atrasado que fecha o menu: a pesquisa e a volta recomeçam uma vez',
       assert.equal(fb.messages().at(-1), 'Perfil pessoal ativo de novo');
     });
   }
+});
+
+test('aviso que não sai com o clique não conta como fechado: a Página é reaberta e a pesquisa continua', async t => {
+  const fb = facebook(t, { stuck: 'welcome' });
+  assert.equal(await fb.run(), 'publication');
+  const messages = fb.messages();
+  assert.ok(messages.includes('Aviso que não fechou com o clique: Bem-vindo(a) à sua nova Página!'));
+  assert.ok(!messages.includes('Aviso fechado: Bem-vindo(a) à sua nova Página!'));
+  assert.equal(messages.filter(m => m === 'Reabrir a Página para sair do aviso').length, 1);
+  assert.ok(messages.includes('Pesquisa dentro da Página · Shopping & retail'));
+});
+
+// Visto no AdsPower em 22/12/2026, na FB-008: o editor tem “Avançar” no lugar
+// do “Postar”, que fica na tela seguinte, “Configurações do post”.
+test('editor em duas telas: Avançar abre as configurações, e a Central autoriza antes do Postar', async t => {
+  const fb = facebook(t, { twoScreens: true });
+  assert.equal(await fb.run(), 'publication');
+  assert.deepEqual(fb.steps.slice(fb.steps.indexOf('abrir editor'), fb.steps.indexOf('postar') + 1),
+    ['abrir editor', 'avançar', 'Central autorizou publish', 'postar']);
+  assert.deepEqual(fb.state.posts, ['New week, new deals.']);
+  assert.equal(fb.state.actor, 'person');
+});
+
+test('editor em duas telas: a segunda tela só publica com a prévia certa e nenhuma opção ligada', async t => {
+  const text = 'New week, new deals.';
+  const fb = facebook(t, { actor: pageIdFb, twoScreens: true, composer: true });
+  const look = action => fb.evaluate(pageControl, action, pageIdFb, pageName, text, pageIdFb);
+  // Sem o texto, ou com o Avançar ainda desativado, nada é devolvido.
+  assert.equal(await look('next'), false);
+  fb.state.text = text;
+  assert.equal((await look('next')).getAttribute('aria-label'), 'Avançar');
+  assert.equal(await look('?publish'), 'botão Postar ausente ou repetido');
+  fb.state.settings = true;
+  assert.equal(await look('next'), true);
+  assert.equal(await look('?publish'), 'ok');
+  // Com a janela ainda aberta, o envio não terminou, mesmo com o campo vazio.
+  assert.equal(await fb.evaluate(publishState, text), false);
+  fb.state.notices = ['push'];
+  assert.equal(await fb.evaluate(publishState, text), 'modal');
+  fb.state.notices = [];
+  fb.state.boost = true;
+  assert.equal(await look('?publish'), 'opção ligada nas configurações do post');
+  assert.equal(await look('publish'), false);
+  fb.state.boost = false;
+  fb.state.preview = 'Outro texto.';
+  assert.equal(await look('?publish'), 'prévia diferente do texto do aquecimento');
+  assert.equal(await look('publish'), false);
+  fb.state.preview = null;
+  fb.state.actor = otherId;
+  assert.equal(await look('?publish'), 'perfil ativo é outro');
+  assert.deepEqual(fb.state.posts, []);
+  fb.state.actor = pageIdFb;
+  assert.equal(await look('publish'), true);
+  assert.deepEqual(fb.state.posts, [text]);
+  assert.equal(await fb.evaluate(publishState, text), 'done');
+});
+
+test('janelas do editor não são avisos. A pergunta e o aviso por cima dele continuam respondidos', async t => {
+  const fb = facebook(t, { actor: pageIdFb, twoScreens: true, composer: true, settings: true, text: 'New week, new deals.' });
+  assert.equal(await ask(fb, '?dismiss'), 'aviso ausente');
+  // Por cima da segunda tela, mesmo sem o aria-hidden que o Facebook costuma pôr.
+  const body = globalThis.document.body;
+  const over = window => { body.children.splice(1, body.children.length, window); window.parentElement = body; };
+  const original = button('Postar original');
+  over(el('div', { role: 'dialog' }, el('h2', {}, 'Escolha a versão do seu post'), button('Usar sugestão'), original));
+  assert.equal(pageControl('original', pageIdFb, pageName, null, pageIdFb), true);
+  assert.equal(original.clicks, 1);
+  const later = button('Agora não');
+  over(el('div', { role: 'dialog' }, el('h2', {}, 'Facilite o contato com você'), 'Adicione um botão do WhatsApp.', button('Adicionar botão'), later));
+  assert.equal(pageControl('dismiss', pageIdFb, pageName, null, pageIdFb), 'Facilite o contato com você');
+  assert.equal(later.clicks, 1);
+  // Editor ainda carregando: só o título e “Fechar”.
+  const close = button('Fechar');
+  body.children.splice(0, 1);
+  fb.state.composer = false;
+  await ask(fb, 'switch');
+  const loading = el('div', { role: 'dialog', 'aria-label': 'Criar post' }, 'Criar post, carregando', close);
+  globalThis.document.body.children.push(loading);
+  loading.parentElement = globalThis.document.body;
+  assert.equal(pageControl('dismiss', pageIdFb, pageName, null, pageIdFb), false);
+  assert.equal(close.clicks, 0);
+});
+
+test('editor em duas telas com a janela coberta: nada é publicado, e a sessão vale pela pesquisa', async t => {
+  const fb = facebook(t, { twoScreens: true, hidden: true, covered: true });
+  assert.equal(await fb.run(), 'search');
+  assert.deepEqual(fb.state.posts, []);
+  assert.ok(!fb.steps.includes('Central autorizou publish'));
+  assert.ok(fb.messages().some(m => m.startsWith('Botão Postar ou Avançar não apareceu')));
+  assert.equal(fb.state.actor, 'person');
 });
 
 test('Página que já estava ativa: nada é trocado no começo nem no fim', async t => {

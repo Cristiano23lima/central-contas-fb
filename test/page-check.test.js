@@ -107,6 +107,8 @@ function browser({exists=true, actor=true, noName=false, noAdmin=false, noResult
       // Depois de Postar, o editor fecha e o post novo aparece na Página.
       if(fn.name==='publishState') return {jsonValue:async()=>'done',dispose:async()=>{}};
       if(fn.name==='pagePosts') return {dispose:async()=>{}};
+      // A Página já é o perfil ativo, e o Postar fica na primeira tela do editor.
+      if(fn===pageControl && ['switch','next'].includes(kind)) return {asElement:()=>null};
       return {asElement:()=>({
         click:async()=>{calls.push(kind);if(kind==='submit'&&!noResult)created=true;},
         type:async text=>calls.push('type '+text), press:async()=>{},evaluate:async()=>name

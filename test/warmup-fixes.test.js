@@ -344,7 +344,7 @@ test('Página: quando a pesquisa e a caixa de publicação não aparecem, o hist
     },
     async waitForFunction(fn,opts,kind){
       if(fn===pageControl && kind==='identify') return {jsonValue:async()=>'direct',dispose:async()=>{}};
-      if(fn===pageControl && kind==='switch') return {asElement:()=>null};
+      if(fn===pageControl && ['switch','next'].includes(kind)) return {asElement:()=>null};
       if(fn===pageControl && ['search','post'].includes(kind)) throw Object.assign(Error('timeout'),{name:'TimeoutError'});
       return {dispose:async()=>{}};
     }
@@ -373,7 +373,7 @@ test('Página: pesquisa pelo menu conta como atividade da sessão, sem publicar'
       if(fn===pageRenders) return true; if(fn===inspectDocument) return {url:current,title:pageName,ready:true}; return false; },
     async waitForFunction(fn,opts,kind){
       if(fn===pageControl && kind==='identify') return {jsonValue:async()=>'direct',dispose:async()=>{}};
-      if(fn===pageControl && kind==='switch') return {asElement:()=>null};
+      if(fn===pageControl && ['switch','next'].includes(kind)) return {asElement:()=>null};
       if(fn===pageControl && kind==='query' && menuOpen && !steps.includes('clicar searchmenu')) throw Error('timeout');
       if(fn===pageControl && ['search','searchmenu','query'].includes(kind)) return {asElement:()=>control(kind)};
       return {dispose:async()=>{}};
@@ -534,7 +534,7 @@ function publishFlow(t,states,{dismiss=[],posted=true,appearAfter=0,posts=['Bom 
     },
     async waitForFunction(fn,opts,kind){
       if(fn===pageControl && kind==='identify') return {jsonValue:async()=>'direct',dispose:async()=>{}};
-      if(fn===pageControl && kind==='switch') return {asElement:()=>null};
+      if(fn===pageControl && ['switch','next'].includes(kind)) return {asElement:()=>null};
       if(fn===pageControl && ['search'].includes(kind)) throw Error('timeout');
       if(fn===pageControl) return {asElement:()=>control(kind)};
       if(fn===publishState){const s=states.shift();if(s===undefined)throw Error('timeout');return {jsonValue:async()=>s,dispose:async()=>{}};}
@@ -634,7 +634,7 @@ test('aba sem desenho: o histórico avisa e a publicação segue pelo documento.
     },
     async waitForFunction(fn,opts,kind){
       if(fn===pageControl && kind==='identify') return {jsonValue:async()=>'direct',dispose:async()=>{}};
-      if(fn===pageControl && kind==='switch') return {asElement:()=>null};
+      if(fn===pageControl && ['switch','next'].includes(kind)) return {asElement:()=>null};
       if(fn===pageControl && kind==='search') return {asElement:()=>({...handle,evaluate:async()=>{throw Error('Runtime.callFunctionOn timed out. Increase the protocolTimeout setting in launch/connect calls for a higher timeout if needed.');}})};
       if(fn===pageControl) return {asElement:()=>handle};
       if(fn===publishState) return {jsonValue:async()=>states.shift(),dispose:async()=>{}};
@@ -725,7 +725,7 @@ test('rascunho no editor é substituído e anotado. O diagnóstico traz o motivo
     },
     async waitForFunction(fn,opts,kind){
       if(fn===pageControl && kind==='identify') return {jsonValue:async()=>'direct',dispose:async()=>{}};
-      if(fn===pageControl && kind==='switch') return {asElement:()=>null};
+      if(fn===pageControl && ['switch','next'].includes(kind)) return {asElement:()=>null};
       if(fn===pageControl && kind==='search') throw Error('timeout');
       if(fn===pageControl && kind==='editor') return {asElement:()=>editorHandle};
       if(fn===pageControl) return {asElement:()=>({click:async()=>{}})};
