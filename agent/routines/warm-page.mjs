@@ -1,4 +1,4 @@
-import { inspectDocument, visitPage } from '../navigation.mjs';
+import { goTo, inspectDocument, visitPage } from '../navigation.mjs';
 import { adminPage, ensureRendering, enter, pageId, pageLink, pageRenderWait, press, write } from './create-page.mjs';
 
 // Executada no documento. Exclua o feed, a busca global e comentários.
@@ -328,7 +328,7 @@ async function confirmActor(page, {id,name}) {
 
     // Destino fixo do link “Seu perfil”. Não clicar em opções de troca, nem
     // gravar o título ou a URL de um eventual perfil pessoal no histórico.
-    const response = await page.goto('https://www.facebook.com/me/',{waitUntil:'domcontentloaded',timeout:15000});
+    const response = await goTo(page,'https://www.facebook.com/me/',{waitUntil:'domcontentloaded',timeout:15000});
     const validRoute = value => {
       const url = new URL(value);
       return url.origin === 'https://www.facebook.com' && !url.username && !url.password &&

@@ -10,7 +10,9 @@ const previousNavigation = [
   '103bbe7c4384ba2a5b020e8b117ac483b024a28ccaf6d373b0439b6c77913070',
   'eae637d046cee68dfa7670e616382b0d315dbffe23ccdcf933a553b3df41e1fd',
   '4080fb5185d51b56e3802c0df55f22555d5fd544f097a0fc9f8f999b5415354e',
-  'df5301100485f4327fd6c7a4618428e657a8fa8ad1809f44b371b4180b71b234'
+  'df5301100485f4327fd6c7a4618428e657a8fa8ad1809f44b371b4180b71b234',
+  // Antes de aceitar a pergunta “Sair do site?”, instalada na VPS em 21/12/2026.
+  '5a3561bcf77faf016e8612a24eceedd56f8e1cda0ec1f393908ac60edda4352c'
 ];
 const previousBrowse = '34fc135182404aff5613ec0af5188d0c0ef23799e60ff48297fb83d76d686358';
 const previousBrowsePt = 'ba655360b401ab0957f4a1f6432f1eb3d43ebc5ffb8ef37660d2312dc5ada925';
@@ -32,7 +34,9 @@ const pageRoutines = {
     // Com a troca de rascunho por selectAll, antes do Ctrl+A e da categoria pelo idioma da tela (commit fd7a3f0).
     '8e42c02f63236a71cfe252d5c13ae9f0ec6dd5cc2fe9ae2954307a2c9f276066',
     // Com o Ctrl+A e a categoria pelo idioma da tela (commit 2bf2bed), instalada na VPS em 21/12/2026.
-    'f7df8ce8d37722a74f85910d53c0c00cc91d7b28938d4ac012c77945c789fd85'
+    'f7df8ce8d37722a74f85910d53c0c00cc91d7b28938d4ac012c77945c789fd85',
+    // Com o marcador da categoria, antes da espera pelo envio (commit 8b6b080), instalada na VPS em 21/12/2026.
+    'b3b546d7e6b8adc147ec2f4d78171f90a8c479aae0c7d5c2ae59c3d4ac5fe168'
   ],
   // Versões de 868521f e de 5815b34. A nova exige o ID do BM na URL e não
   // repete o envio. Usa navigation.mjs, atualizado no mesmo pacote.

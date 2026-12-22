@@ -140,11 +140,20 @@ async function record(page, report, label, requested, response, { popup = false,
   return status === 'loaded' && !popup;
 }
 
+// Uma tela com dados preenchidos pergunta “Sair do site?”. A pergunta trava a
+// aba e a navegação até expirar, como na criação das Páginas da FB-007 e da
+// FB-008 (21/12/2026). Quem chama já decidiu sair: aceite só essa pergunta.
+export async function goTo(page, url, options) {
+  const answer = dialog => (dialog.type() === 'beforeunload' ? dialog.accept() : dialog.dismiss()).catch(() => {});
+  page.on?.('dialog', answer);
+  try { return await page.goto(url, options); } finally { page.off?.('dialog', answer); }
+}
+
 export async function visitPage(page, url, report, label, waitMs, { contentTimeout = 0 } = {}) {
   let response;
   const timeout = Math.min(page.getDefaultNavigationTimeout?.() || 30000, 30000);
   try {
-    response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+    response = await goTo(page, url, { waitUntil: 'domcontentloaded', timeout });
   } catch (error) {
     const reason = navigationError(error);
     report.visit(label, 'error', { requested: publicUrl(url), reason });

@@ -306,6 +306,12 @@ export async function fillForm(page, name, category) {
   return submit;
 }
 
+// O clique só dispara o envio, e sair da tela antes da resposta pode cancelar
+// a criação. Espere os pedidos da tela terminarem, sem depender dos textos dela.
+export async function waitForSubmit(page) {
+  await page.waitForNetworkIdle({ idleTime: 2000, timeout: 30000 }).catch(() => {});
+}
+
 export function adminPage(name) {
   const root = document.querySelector('main,[role="main"]');
   const norm = s => (s || '').normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase();
@@ -440,10 +446,9 @@ export default async function createPage(page, plan, report, authorize) {
     await authorize('reserve', {name});
     report.push('Envio do formulário de criação de Página solicitado.', 'attempt');
     await press(page,submit);
-    // O clique e a saída do formulário não comprovam criação. Reconsulte a lista
-    // em outra abertura, inclusive quando a resposta do formulário for incerta.
-    await page.waitForFunction(() => !location.pathname.startsWith('/pages/creation') ||
-      document.querySelector('[role="alert"]'), {timeout:12000}).catch(()=>{});
+    await waitForSubmit(page);
+    // O envio não comprova a criação. Reconsulte a lista em outra abertura,
+    // inclusive quando a resposta do formulário for incerta.
     id = await findManaged(page,report,name,null,true);
   }
   if (!id) throw Error('Página não confirmada. Confira as Páginas gerenciadas no Dolphin, vincule o ID correto e retome este plano.');

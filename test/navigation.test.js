@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { createReport } from '../agent/history.mjs';
 import { safeGoto } from '../agent/human.mjs';
-import { publicUrl, visitLink, inspectDocument } from '../agent/navigation.mjs';
+import { publicUrl, visitLink, visitPage, inspectDocument } from '../agent/navigation.mjs';
 import { readEvents, summarizeVisits } from '../public/history.js';
 import { handleWarmup } from '../src/warmup.js';
 import { requireProfileVisit, runProfileStep } from '../agent/warm.mjs';
@@ -74,6 +74,28 @@ test('HTTP errors, login, challenge, missing content and redirects never count a
   assert.equal(events.at(-1).visit.final, undefined);
   assert.equal(events.at(-1).visit.reason, 'net::ERR_NAME_NOT_RESOLVED');
   assert.doesNotMatch(JSON.stringify(events), /secret|token=foo/);
+});
+
+test('a pergunta “Sair do site?” não trava a navegação, e as outras janelas do navegador são recusadas', async () => {
+  const page = fakePage('https://www.facebook.com/pages/');
+  const answers = [];
+  const ask = type => page.emit('dialog', {
+    type: () => type,
+    accept: async () => { answers.push([type, 'aceita']); },
+    dismiss: async () => { answers.push([type, 'recusada']); }
+  });
+  const { goto } = page;
+  page.goto = () => {
+    // Sem resposta, o Chrome segura a navegação até expirar.
+    if (!ask('beforeunload')) throw Object.assign(Error('timeout'), { name: 'TimeoutError' });
+    ask('confirm');
+    return goto();
+  };
+  assert.equal(await visitPage(page, page.url(), createReport(), 'Páginas gerenciadas', 0), true);
+  assert.deepEqual(answers, [['beforeunload', 'aceita'], ['confirm', 'recusada']]);
+  page.goto = async () => { throw Error('net::ERR_CONNECTION_CLOSED'); };
+  assert.equal(await visitPage(page, page.url(), createReport(), 'Páginas gerenciadas', 0), false);
+  assert.equal(page.listenerCount('dialog'), 0);
 });
 
 test('HTTP 200 sem conteúdo não autoriza rolagem, coleta de links ou captura', async t => {

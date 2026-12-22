@@ -53,10 +53,12 @@ function browser({exists=true, actor=true, noName=false, noAdmin=false, noResult
   gate=null, reads=[], documents=[], adminTimeouts=0}={}) {
   const calls=[];
   const contentWaits=[];
+  const submitWaits=[];
   const timeout=()=>Object.assign(Error('timeout'),{name:'TimeoutError'});
   let current, created=false;
   return {
-    calls, contentWaits, url:()=>current,
+    calls, contentWaits, submitWaits, url:()=>current,
+    async waitForNetworkIdle() {submitWaits.push(calls.at(-1));},
     async goto(target) {
       assert.equal(new URL(target).hostname,'www.facebook.com');
       current=target;
@@ -358,6 +360,8 @@ test('após um envio, aguarda a atualização da lista sem reenviar o formulári
   assert.equal(saved.page_url,url);
   assert.equal(page.calls.filter(x=>x==='submit').length,1);
   assert.equal(page.calls.filter(x=>x.includes('category=your_pages')).length,3);
+  // Sair antes da resposta do envio pode cancelar a criação.
+  assert.deepEqual(page.submitWaits,['submit']);
 });
 
 test('vínculo antigo por nome exige correspondência única e gestão antes de gravar o link',async t=>{
