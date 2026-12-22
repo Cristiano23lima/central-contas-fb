@@ -86,7 +86,7 @@ test('Facebook cria os seis status nativos sob demanda e uma mudança só envia 
   row.name='Nome manual';
   const before=structuredClone(row);
   for (const [to,name,color] of [
-    ['aquecendo','Aquecendo','purple'],['pronta','Pronta para entrega','green'],
+    ['aquecendo','Aquecendo','purple'],['pronta_bm','Pronta para criar BM','green'],['pronta','Pronta para entrega','green'],
     ['anunciando','Entregue / em uso','blue'],['bloqueada','Bloqueada','red'],['inativa','Inativa','orange']
   ]) {
     calls.length=0;
@@ -99,10 +99,10 @@ test('Facebook cria os seis status nativos sob demanda e uma mudança só envia 
     ]);
     assert.deepEqual(row,{...before,statusId:id});
   }
-  assert.equal(statuses.length,6);
+  assert.equal(statuses.length,7);
   await api('accounts/1',{name:'Outro nome'},'PATCH');
   assert.ok(!row.tags.includes('inativa'));
-  assert.equal(row.statusId,105);
+  assert.equal(row.statusId,106);
 });
 
 test('reutiliza o status na próxima página e sincroniza o perfil antigo sem criar histórico',async t=>{

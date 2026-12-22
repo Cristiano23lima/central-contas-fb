@@ -414,7 +414,7 @@ export async function runSync(env, { only = null } = {}) {
     const blockedProfiles = [];
     for (const [pid, reason] of turnedBad) {
       const p = await env.DB.prepare("SELECT id, code, name, status, dolphin_profile_id, adspower_profile_id FROM accounts WHERE platform = 'facebook' AND id = ?").bind(pid).first();
-      if (!p || !['anunciando', 'pronta', 'aquecendo'].includes(p.status)) continue;
+      if (!p || !['anunciando', 'pronta', 'pronta_bm', 'aquecendo'].includes(p.status)) continue;
       const { results: linked } = await env.DB.prepare('SELECT account_status FROM ad_accounts WHERE account_id = ? AND missing = 0')
         .bind(pid)
         .all();

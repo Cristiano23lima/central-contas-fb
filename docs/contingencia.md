@@ -2,7 +2,7 @@
 
 No painel atual, cadastre a conta em **Contas → Nova conta** e escolha a plataforma. O país de registro é opcional. A entrega ao gestor é um registro interno e preserva o histórico. A Central não envia credenciais.
 
-No Facebook, acompanhe o plano em **Aquecimento**. Ao concluir, confira o histórico e altere o status para **Pronta para entrega**.
+No Facebook, acompanhe o plano em **Aquecimento**. Ao concluir, a conta muda sozinha para **Pronta para criar BM**, na Central e no AdsPower. Confira o histórico, crie o BM e altere o status para **Pronta para entrega**.
 
 Em ambas as plataformas, o campo **Proxy** fica em **Operação**. Para editar um perfil existente, abra a conta e escolha **Adicionar proxy** ou **Alterar proxy**. Deixar o campo em branco mantém o valor anterior. Para excluir, marque **Remover proxy** e salve. A Central só envia a alteração ao Dolphin se houver um perfil vinculado.
 

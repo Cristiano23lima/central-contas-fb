@@ -246,6 +246,91 @@ export async function closeBrowserProfile(plan, local = dolphinApi, ads = adsPow
   return result;
 }
 
+// A API do AdsPower não documenta como devolve as etiquetas. A gravação troca a
+// lista inteira do perfil: sem reconhecer as atuais, não grave nada.
+function readTag(entry, known = []) {
+  const id = entry?.id ?? entry?.tag_id;
+  const name = entry?.name ?? entry?.tag_name;
+  if (id != null && typeof name === 'string') return { id: String(id), name };
+  const tag = known.find(t => t.id === String(id ?? entry) || t.name === (name ?? entry));
+  if (tag) return tag;
+  const format = entry && typeof entry === 'object' ? Object.keys(entry).join(', ') : typeof entry;
+  throw new Error(`O AdsPower devolveu as etiquetas em formato desconhecido (${format.slice(0, 120)}). O perfil não foi alterado.`);
+}
+
+const sameTag = (a, b) => a.name.trim().toLowerCase() === b.name.trim().toLowerCase();
+
+// Troca só as etiquetas com nome de status. As criadas pela equipe continuam.
+async function setStatusTag(id, wanted, statuses, ads) {
+  const listTags = async () => {
+    const tags = [];
+    for (let page = 1; page <= 20; page++) {
+      const { data } = await ads('/api/v2/browser-tags/list', { limit: 200, page });
+      const rows = [data?.list ?? data ?? []].flat();
+      tags.push(...rows.map(row => readTag(row)));
+      if (rows.length < 200) break;
+    }
+    return tags;
+  };
+  let known = await listTags();
+  if (!known.some(tag => sameTag(tag, wanted))) {
+    await ads('/api/v2/browser-tags/create', { tags: [{ name: wanted.name, color: wanted.color }] });
+    known = await listTags();
+  }
+  const tag = known.find(t => sameTag(t, wanted));
+  if (!tag) throw new Error(`O AdsPower não criou a etiqueta “${wanted.name}”.`);
+
+  // Devolve null quando a resposta não traz o campo de etiquetas.
+  const read = async () => {
+    const { data } = await ads('/api/v2/browser-profile/list', { profile_id: [id] });
+    const found = data?.list?.find(row => row.profile_id === id);
+    if (!found) throw new Error('Perfil não encontrado no AdsPower. Confira o ID do perfil na Central.');
+    let tags = found.profile_tags;
+    if (tags === undefined) return null;
+    if (typeof tags === 'string') {
+      try { tags = JSON.parse(tags); } catch { tags = tags.split(',').map(text => text.trim()).filter(Boolean); }
+    }
+    return [tags ?? []].flat().map(entry => readTag(entry, known));
+  };
+  const current = await read();
+  const others = (current ?? []).filter(t => !statuses.some(status => sameTag(t, status)));
+  if (current?.some(t => t.id === tag.id) && current.length === others.length + 1) return;
+  await ads('/api/v2/browser-profile/update', {
+    profile_id: id, profile_tag_ids: [...others, tag].map(t => t.id),
+    // 1 troca a lista e 2 acrescenta. Sem ver as atuais, só acrescente.
+    tags_update_type: current ? '1' : '2'
+  });
+  if (!(await read())?.some(t => t.id === tag.id)) throw new Error('O AdsPower não confirmou a etiqueta no perfil.');
+}
+
+// Leva ao AdsPower o status que mudou na Central. Uma falha fica visível na
+// conta e espera dez minutos, para não atrasar a fila de sessões a cada volta.
+const statusRetry = new Map();
+export async function syncAdsPowerStatus(send = centralApi, ads = adsPowerApi, now = Date.now()) {
+  if (statusRetry.get('adspower') > now) return;
+  // Uma Central antiga não tem esta rota. As outras falhas aparecem no loop.
+  const pending = await send('GET', '/api/warmup/agent/statuses').catch(() => null);
+  for (const { account_id, code, profile_id, status } of pending?.accounts ?? []) {
+    const key = `${profile_id}:${status}`;
+    if (statusRetry.get(key) > now) continue;
+    let error = null, offline = false;
+    try {
+      await setStatusTag(profile_id, pending.statuses.find(s => s.key === status), pending.statuses, ads);
+      statusRetry.delete(key);
+      console.log(`${code}: status "${status}" gravado no AdsPower`);
+    } catch (e) {
+      error = e.message;
+      // Só a falta de resposta do aplicativo traz a causa. Ela vale para todas as contas.
+      offline = !!e.cause;
+      statusRetry.set(offline ? 'adspower' : key, now + 600000);
+      console.warn(`${code}: status não gravado no AdsPower:`, error);
+    }
+    await send('POST', '/api/warmup/agent/statuses', { account_id, profile_id, status, error })
+      .catch(e => console.warn('Status do AdsPower não confirmado na Central:', e.message));
+    if (offline) return;
+  }
+}
+
 // As rotinas citam o Dolphin. Numa conta do AdsPower, seguir esse aviso
 // deixaria o mesmo login aberto em dois navegadores.
 function forBrowser(texts, name) {
@@ -453,6 +538,7 @@ async function main() {
 
   while (running) {
     try {
+      await syncAdsPowerStatus();
       await flushPendingReports();
 
       // fill available slots

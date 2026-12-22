@@ -91,7 +91,7 @@ if (['--deploy','--worker','--dry-run','--fix-warmup'].includes(mode)) {
   run(process.execPath,[...args,'--dry-run']);
   if (mode !== '--dry-run') {
     run(process.execPath,[wrangler,'d1','execute','DB','--remote','--command',
-      'SELECT registration_country, platform, tt_version, proxy_enc, proxy_key, tt_ads_login, tt_ads_pass_enc, adspower_profile_id FROM accounts LIMIT 0']);
+      'SELECT registration_country, platform, tt_version, proxy_enc, proxy_key, tt_ads_login, tt_ads_pass_enc, adspower_profile_id, adspower_synced, adspower_error FROM accounts LIMIT 0']);
     run(process.execPath,args);
   }
 }

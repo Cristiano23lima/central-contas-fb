@@ -1,5 +1,6 @@
 import { encryptSecret, decryptSecret } from './crypto.js';
-import { buildProxy } from './dolphin.js';
+import { buildProxy, syncDolphinStatus } from './dolphin.js';
+import { STATUS } from '../public/statuses.js';
 import { legacyPageName, pageId, pageLink, sameName } from '../agent/routines/create-page.mjs';
 import { getCategoryLabel, getCategoryLabels, getPostTemplates } from '../agent/content.mjs';
 
@@ -42,25 +43,29 @@ function parseId(s) {
 
 // ---- phase calculation ----
 
+// Os últimos dias voltam ao perfil. O BM é criado pelo operador, depois do plano.
 function phaseForDay(day, dayTotal) {
   if (dayTotal <= 7) {
     if (day <= 4) return 'warm_profile';
     if (day <= 5) return 'create_page';
     if (day <= 6) return 'warm_page';
-    return 'create_bm';
+    return 'warm_profile';
   }
   if (dayTotal <= 14) {
     if (day <= 7) return 'warm_profile';
     if (day <= 8) return 'create_page';
     if (day <= 12) return 'warm_page';
-    return 'create_bm';
+    return 'warm_profile';
   }
   // 21
   if (day <= 10) return 'warm_profile';
   if (day <= 11) return 'create_page';
   if (day <= 18) return 'warm_page';
-  return 'create_bm';
+  return 'warm_profile';
 }
+
+// O perfil aparece no começo e no fim do plano. Só o fim vem depois da Página.
+const isFinalDay = (day, dayTotal) => day > (dayTotal <= 7 ? 6 : dayTotal <= 14 ? 12 : 18);
 
 // ---- agent auth ----
 
@@ -98,17 +103,21 @@ const planQuery = `SELECT p.*, a.code AS account_code, a.name AS account_name, a
 
 function planProgress(p) {
   if (p.failed_day >= 1 && p.failed_day <= p.day_total) {
+    // Planos antigos falhavam criando o BM. Agora esses dias são de perfil.
+    if (p.failed_phase === 'create_bm') p.failed_phase = 'warm_profile';
     p.day_current = p.failed_day;
     p.sessions_today = p.completed_on_day;
     p.phase = p.failed_phase;
     // O agente antigo também pulava dias à meia-noite. Reconstrua a posição
     // pelo total concluído sem voltar para uma fase anterior ou misturar planos.
     const day = 1 + Math.floor(p.completed_sessions / p.sessions_per_day);
-    if (p.has_first_day && day <= p.failed_day && phaseForDay(day, p.day_total) === p.failed_phase) {
+    if (p.has_first_day && day <= p.failed_day && phaseForDay(day, p.day_total) === p.failed_phase
+        && isFinalDay(day, p.day_total) === isFinalDay(p.failed_day, p.day_total)) {
       p.day_current = day;
       p.sessions_today = p.completed_sessions % p.sessions_per_day;
     }
   }
+  if (p.phase === 'warm_profile' && isFinalDay(p.day_current, p.day_total)) p.final_days = true;
   return p;
 }
 
@@ -339,9 +348,6 @@ function planPayload(plan) {
       page_category_labels: getCategoryLabels(category),
       page_posts: plan.phase === 'warm_page' ? getPostTemplates(language,category) : undefined
     } : {}),
-    ...(plan.phase === 'create_bm' ? { bm_attempted: plan.bm_attempted === true } : {}),
-    bm_name: plan.bm_name || plan.acct_bm_name,
-    fb_email: plan.fb_email,
     page_url: plan.page,
     language
   };
@@ -365,13 +371,6 @@ async function reservedBy(env, accountId, planId) {
     .bind('warmup_page_submit_' + accountId, String(planId)).first();
 }
 
-// Um envio anterior do formulário de BM, mesmo sem confirmação, pode ter
-// criado o BM. As sessões seguintes do plano não repetem a criação.
-async function bmAttempted(env, planId) {
-  return !!await env.DB.prepare(`SELECT 1 FROM warmup_sessions WHERE plan_id=? AND phase='create_bm'
-    AND (activities LIKE '%BM submetido%' OR activities LIKE '%BM criado:%')`).bind(planId).first();
-}
-
 // A API do AdsPower só responde na máquina do agente. É ele quem coloca no
 // perfil o proxy salvo aqui. Devolve null sem proxy e undefined se não servir.
 async function savedProxy(env, plan) {
@@ -390,7 +389,7 @@ async function agentNext(env, url, supportsPages) {
     `SELECT p.*, a.code, a.name AS account_name, a.dolphin_profile_id,
             ${profileOf('a')} AS browser_profile_id, ${providerOf('a')} AS browser_provider,
             a.page_name AS acct_page_name, a.page_category AS acct_page_category,
-            a.bm_name AS acct_bm_name, a.fb_email, a.page, a.language,
+            a.page, a.language,
             a.proxy_enc, a.proxy AS legacy_proxy
      FROM warmup_plans p
      JOIN accounts a ON a.id = p.account_id
@@ -437,7 +436,6 @@ async function agentNext(env, url, supportsPages) {
 
     if (plan.phase === 'warm_page') plan.repair_page = await canRepairPage(env,plan);
     if (pagePhase(plan.phase)) plan.page_reserved = await reservedBy(env,plan.account_id,plan.id);
-    if (plan.phase === 'create_bm') plan.bm_attempted = await bmAttempted(env,plan.id);
     plans.push(planPayload(plan));
   }
 
@@ -567,8 +565,21 @@ async function agentLogSession(request, env) {
   // Uma única transação guarda a tentativa e o progresso. A chave é a hora de
   // início enviada pelo agente para este plano, inclusive em reenvios.
   const unseen = 'NOT EXISTS (SELECT 1 FROM warmup_sessions WHERE plan_id = ? AND started_at = ?)';
+  // No fim do plano, a conta passa a esperar o BM, na mesma transação. Uma conta
+  // bloqueada, entregue ou inativada durante o plano continua como está.
+  const finishedNow = `status IN ('config','aquecendo') AND ${unseen} AND EXISTS (SELECT 1 FROM warmup_plans p
+    WHERE p.id = ? AND p.account_id = accounts.id AND p.status = 'done' AND p.finished_at = ?)`;
+  const ready = done ? [
+    env.DB.prepare(`INSERT INTO status_history (account_id, from_status, to_status, reason, actor, at)
+      SELECT id, status, 'pronta_bm', 'Aquecimento concluído', 'Agente de aquecimento', ?
+      FROM accounts WHERE id = ? AND ${finishedNow}`)
+      .bind(now, p.account_id, planId, started, planId, finished),
+    env.DB.prepare(`UPDATE accounts SET status = 'pronta_bm', updated_at = ?, last_check = ?
+      WHERE id = ? AND ${finishedNow} RETURNING dolphin_profile_id, adspower_profile_id`)
+      .bind(now, now, p.account_id, planId, started, planId, finished)
+  ] : [];
   // Uma falha durante a pausa mantém o plano pausado: Retomar repete a sessão.
-  const [updated, logged] = await env.DB.batch([
+  const [updated, ...results] = await env.DB.batch([
     env.DB.prepare(`UPDATE warmup_plans SET
         status = CASE WHEN ? THEN 'done' WHEN ? AND status = 'running' THEN 'failed' ELSE status END,
         error = ?, current_step = NULL, step_at = NULL,
@@ -581,6 +592,7 @@ async function agentLogSession(request, env) {
       .bind(Number(done), Number(!!error), error, Number(done), Number(!!error), finished, nextAt,
         nextDay, nextPhase, dayDone && !done ? 0 : count, planId, day, phase,
         Number(!error && pagePhase(phase)), verifiedStep, p.binding, p.profile_id, p.sessions_today, planId, started),
+    ...ready,
     env.DB.prepare(`INSERT INTO warmup_sessions
         (plan_id, account_id, day, phase, duration_ms, activities, error, started_at, finished_at)
       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${unseen}`)
@@ -591,10 +603,18 @@ async function agentLogSession(request, env) {
     env.DB.prepare(`UPDATE warmup_plans SET current_step = NULL, step_at = NULL
       WHERE id = ? AND status IN ('cancelled','done','failed') AND current_step IS NOT NULL`).bind(planId)
   ]);
+  const logged = results[ready.length];
   if (!logged.meta.changes) return json({ duplicate: true });
   if (!updated.meta.changes) return json({ recorded: true, advanced: false });
   if (error) return json({ failed: true, day, phase });
-  if (done) return json({ done: true });
+  if (done) {
+    // O AdsPower recebe o status pelo agente. Sem ele, a conta ainda usa o Dolphin.
+    const account = results[1].results[0];
+    if (account?.dolphin_profile_id && !account.adspower_profile_id) {
+      await syncDolphinStatus(env, 'pronta_bm', [account.dolphin_profile_id]);
+    }
+    return json({ done: true });
+  }
   return json({ next_session_at: nextAt, day: nextDay, phase: nextPhase });
 }
 
@@ -615,6 +635,30 @@ export async function expireStalledSessions(env, now = Date.now()) {
       .bind(now - 3 * 3600000)
   ]);
   return { failed: pages.meta.changes, released: others.meta.changes };
+}
+
+// A API do AdsPower só responde na máquina do agente. É ele quem grava lá o
+// status de cada conta, como etiqueta do perfil, e confirma na rota abaixo.
+async function agentStatuses(env) {
+  const { results } = await env.DB.prepare(
+    `SELECT id AS account_id, code, adspower_profile_id AS profile_id, status FROM accounts
+     WHERE NULLIF(adspower_profile_id,'') IS NOT NULL
+       AND adspower_synced IS NOT (adspower_profile_id || ':' || status)
+     ORDER BY adspower_error IS NOT NULL, updated_at LIMIT 20`
+  ).all();
+  return json({ accounts: results, statuses: STATUS.map(({ key, label, color }) => ({ key, name: label, color })) });
+}
+
+// Se o status ou o perfil mudou durante a gravação, a conta continua pendente.
+async function agentConfirmStatus(request, env) {
+  const body = await readJson(request);
+  const id = parseId(body.account_id);
+  if (!STATUS.some(s => s.key === body.status) || typeof body.profile_id !== 'string') throw new HttpError(400, 'Status inválido');
+  const error = typeof body.error === 'string' && body.error.trim() ? body.error.trim().slice(0, 300) : null;
+  await env.DB.prepare(`UPDATE accounts SET adspower_error = ?,
+      adspower_synced = CASE WHEN ? THEN ? ELSE adspower_synced END WHERE id = ? AND adspower_profile_id = ?`)
+    .bind(error, Number(!error), `${body.profile_id}:${body.status}`, id, body.profile_id).run();
+  return json({ ok: true });
 }
 
 async function agentHeartbeat(env) {
@@ -639,6 +683,8 @@ export async function handleWarmup(request, env, user, url) {
     if (path === '/api/warmup/agent/page' && method === 'POST' && supportsPages) return agentPage(request, env);
     if (path === '/api/warmup/agent/session' && method === 'POST') return agentLogSession(request, env);
     if (path === '/api/warmup/agent/heartbeat' && method === 'POST') return agentHeartbeat(env);
+    if (path === '/api/warmup/agent/statuses' && method === 'GET') return agentStatuses(env);
+    if (path === '/api/warmup/agent/statuses' && method === 'POST') return agentConfirmStatus(request, env);
     throw new HttpError(404, 'Rota do agente não encontrada');
   }
 

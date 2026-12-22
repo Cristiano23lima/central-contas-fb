@@ -200,12 +200,12 @@ test('corrige avanço indevido no plano antigo e impede a ativação simultânea
 
 test('falha da última sessão não conclui o plano e não apaga o histórico',async t=>{
   const {sql,agent,plan,resume,next}=await setup(t);
-  sql.exec("UPDATE warmup_plans SET status='running',started_at=10,day_current=7,phase='create_bm',sessions_per_day=1");
-  const attempt={plan_id:1,day:7,phase:'create_bm',started_at:42};
+  sql.exec("UPDATE warmup_plans SET status='running',started_at=10,day_current=7,phase='warm_profile',sessions_per_day=1");
+  const attempt={plan_id:1,day:7,phase:'warm_profile',started_at:42};
   await agent('session',{...attempt,error:failure});
   assert.equal((await plan()).status,'failed');
   await resume();
-  assert.equal((await next()).phase,'create_bm');
+  assert.equal((await next()).phase,'warm_profile');
   assert.equal((await agent('session',{...attempt,started_at:52})).done,true);
   assert.equal((await plan()).status,'done');
   await assert.rejects(resume(),{status:409});
@@ -217,11 +217,11 @@ test('falha da última sessão não conclui o plano e não apaga o histórico',a
 
 async function lastSession(t) {
   const ctx=await setup(t);
-  ctx.sql.exec("UPDATE warmup_plans SET status='running',started_at=1,day_current=7,phase='create_bm',sessions_today=1");
+  ctx.sql.exec("UPDATE warmup_plans SET status='running',started_at=1,day_current=7,phase='warm_profile',sessions_today=1");
   const add=ctx.sql.prepare('INSERT INTO warmup_sessions(plan_id,account_id,day,phase,started_at,finished_at) VALUES(1,1,?,?,?,?)');
   for(let i=0;i<13;i++){
     const day=1+Math.floor(i/2);
-    const phase=day<=4?'warm_profile':day===5?'create_page':day===6?'warm_page':'create_bm';
+    const phase=day<=4?'warm_profile':day===5?'create_page':day===6?'warm_page':'warm_profile';
     add.run(day,phase,2*i+1,2*i+2);
   }
   const events=[];

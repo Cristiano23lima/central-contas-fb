@@ -177,7 +177,7 @@ function warmTxt(a, now) {
   if (failed) return failed.day_current ? 'Falha · dia '+failed.day_current : 'Falha ao iniciar';
   if (a.status==='aquecendo') return 'Sem plano ativo';
   if (a.status === 'config') return 'Não iniciado';
-  if (a.status === 'pronta' || a.status === 'anunciando') return 'Concluído';
+  if (['pronta_bm', 'pronta', 'anunciando'].includes(a.status)) return 'Concluído';
   return '—';
 }
 const uniq = (list) => [...new Set(list.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
@@ -885,7 +885,7 @@ function renderDrawer(now) {
       <dt>AdsPower</dt><dd>${a.adspower_profile_id
         ? `<span class="good">Perfil ${esc(a.adspower_profile_id)}</span>`
         : '<span class="muted">Sem perfil</span>'}
-        <button class="lnk blue" type="button" data-act="edit" data-focus="adspower_profile_id">${a.adspower_profile_id ? 'Alterar perfil' : 'Adicionar perfil'}</button></dd>
+        <button class="lnk blue" type="button" data-act="edit" data-focus="adspower_profile_id">${a.adspower_profile_id ? 'Alterar perfil' : 'Adicionar perfil'}</button>${adsPowerStatus(a)}</dd>
       <dt>Telefone</dt><dd>${esc(a.phone || '—')}</dd>
       <dt>2FA</dt><dd><span class="${a.twofa ? '' : 'late'}">${a.twofa ? 'Ativo' : 'Pendente'}</span></dd>
       <dt>Verificada</dt><dd><span class="${isLate(a, now) ? 'late' : ''}">${esc(ago(a.last_check || a.created_at))} · ${fmtDT(a.last_check || a.created_at)}</span></dd>
@@ -978,9 +978,13 @@ const PHASE_LABELS = {
   warm_profile: 'Perfil',
   create_page: 'Criar Página',
   warm_page: 'Aquecer Página',
-  create_bm: 'Criar BM',
+  create_bm: 'Criar BM', // só no histórico: hoje o operador cria o BM
   done: 'Concluído'
 };
+const WARM_STAGES = ['Perfil', 'Criar Página', 'Aquecer Página', 'Navegação final'];
+// Os últimos dias voltam ao perfil, depois da Página.
+const warmStage = p => (p.final_days ? 3 : { warm_profile: 0, create_page: 1, warm_page: 2 }[p.phase] ?? 4);
+const phaseLabel = p => (p.final_days ? WARM_STAGES[3] : PHASE_LABELS[p.phase] || p.phase);
 
 function openHistory(id) {
   showHistory(id, { plans: S.warmupPlans, api, esc, fmtDT, phases: PHASE_LABELS, icons: ICON });
@@ -1036,13 +1040,21 @@ function recoverPlan(id) {
     'Plano retomado com o progresso salvo', loadWarmupPlans);
 }
 
+// O agente grava o status como etiqueta do perfil. Mostre se já chegou lá.
+function adsPowerStatus(a) {
+  if (!a.adspower_profile_id) return '';
+  if (a.adspower_synced) return `<small class="muted">Etiqueta “${esc(LABEL[a.status])}” no AdsPower</small>`;
+  if (a.adspower_error) return `<small class="late">Status não gravado no AdsPower. ${esc(a.adspower_error)}</small>`;
+  return '<small class="muted">O agente ainda vai gravar o status no AdsPower</small>';
+}
+
 function renderDrawerWarmup(a) {
   const plan = planForAccount(a.id);
   const done = donePlanForAccount(a.id);
   const failed = failedPlanForAccount(a.id);
   let body;
   if (plan) {
-    const phaseLbl = PHASE_LABELS[plan.phase] || plan.phase;
+    const phaseLbl = phaseLabel(plan);
     const pct = plan.day_total ? Math.round((plan.day_current / plan.day_total) * 100) : 0;
     const statusLbl = plan.status === 'paused' ? ' (pausado)' : '';
     body = `<div class="warm-progress">
@@ -1054,11 +1066,7 @@ function renderDrawerWarmup(a) {
       </div>
       <div class="warm-bar"><div class="warm-fill" style="width:${pct}%"></div></div>
       <div class="warm-phases">
-        ${['warm_profile', 'create_page', 'warm_page', 'create_bm'].map(ph => {
-          const active = plan.phase === ph ? 'active' : '';
-          const doneC = phaseOrder(plan.phase) > phaseOrder(ph) ? 'done' : '';
-          return `<span class="warm-phase ${active} ${doneC}">${esc(PHASE_LABELS[ph])}</span>`;
-        }).join('')}
+        ${WARM_STAGES.map((label, i) => `<span class="warm-phase ${i === warmStage(plan) ? 'active' : i < warmStage(plan) ? 'done' : ''}">${label}</span>`).join('')}
       </div>
       <div class="row-actions" style="margin-top:8px">
         ${plan.status === 'paused'
@@ -1069,7 +1077,7 @@ function renderDrawerWarmup(a) {
     </div>`;
   } else if (failed) {
     body = `<div class="warm-info">
-      <strong>Plano #${failed.id} · ${esc(PHASE_LABELS[failed.phase] || failed.phase)}</strong>
+      <strong>Plano #${failed.id} · ${esc(phaseLabel(failed))}</strong>
       <span>${esc(failedProgress(failed))}</span>
       <small>${esc(failedSummary(failed))}</small>
       <small class="late">${esc(failureMessage(failed.error))}</small>
@@ -1091,10 +1099,6 @@ function renderDrawerWarmup(a) {
   </div>`;
 }
 
-function phaseOrder(phase) {
-  return { warm_profile: 0, create_page: 1, warm_page: 2, create_bm: 3, done: 4 }[phase] || 0;
-}
-
 function openWarmModal(accountId) {
   const a = S.accounts.find(x => x.id === accountId);
   if (!a) return;
@@ -1109,7 +1113,6 @@ function openWarmModal(accountId) {
     language: a.language || 'pt',
     page_name: a.page_name || '',
     page_category: a.page_category || '',
-    bm_name: a.bm_name || a.bm || '',
     err: '',
     saving: false
   };
@@ -1136,15 +1139,14 @@ async function saveWarmup() {
         session_max_ms: maxMs,
         interval_hours: m.interval_hours,
         page_name: m.page_name || null,
-        page_category: m.page_category || null,
-        bm_name: m.bm_name || null
+        page_category: m.page_category || null
       }
     });
     if (!response.created?.length) throw new Error('Nenhum plano criado. Confira se a conta já tem um plano ativo.');
-    // save page/bm/language fields to account too
+    // save page/language fields to account too
     await api(`/api/accounts/${m.account_id}`, {
       method: 'PATCH',
-      body: { page_name: m.page_name || null, page_category: m.page_category || null, bm_name: m.bm_name || null, language: m.language || 'pt' }
+      body: { page_name: m.page_name || null, page_category: m.page_category || null, language: m.language || 'pt' }
     }).catch(() => {});
     S.warmModal = null;
     await Promise.all([loadWarmupPlans(), loadAccounts()]);
@@ -1162,7 +1164,7 @@ function renderWarmModal() {
   if (!m) return '';
   const a = S.accounts.find(x => x.id === m.account_id);
   const opt = (v, label, cur) => `<option value="${esc(v)}" ${String(v) === String(cur) ? 'selected' : ''}>${esc(label)}</option>`;
-  const presets = { 7: 'Perfil 1-4, Página 5-6, BM 7', 14: 'Perfil 1-7, Página 8-12, BM 13-14', 21: 'Perfil 1-10, Página 11-18, BM 19-21' };
+  const presets = { 7: 'Perfil 1-4, Página 5-6, navegação 7', 14: 'Perfil 1-7, Página 8-12, navegação 13-14', 21: 'Perfil 1-10, Página 11-18, navegação 19-21' };
   return `<div class="overlay"><form class="dialog" id="warm-form" aria-label="Iniciar aquecimento" novalidate>
   <div class="dialog-head"><div><h2>Iniciar aquecimento</h2><p>${a ? `${esc(a.code)} · ${esc(a.name)}` : ''}</p></div>
     <button class="ib" type="button" data-act="warm-close" aria-label="Fechar">${ICON.x}</button></div>
@@ -1172,14 +1174,14 @@ function renderWarmModal() {
     <label class="fld">Duração<select class="in" data-wf="session_duration">${opt('15-30', '15-30 min', m.session_duration)}${opt('30-45', '30-45 min (recomendado)', m.session_duration)}${opt('45-60', '45-60 min', m.session_duration)}</select></label>
     <label class="fld">Intervalo entre sessões<select class="in" data-wf="interval_hours">${[2, 3, 4, 5, 6, 8].map(h => opt(h, `${h} horas`, m.interval_hours)).join('')}</select></label>
     <label class="fld">Idioma<select class="in" data-wf="language">${Object.entries(LANG_OPTIONS).map(([k, v]) => opt(k, v, m.language)).join('')}</select></label>
-    <span class="grp-h">Dados da página e BM</span>
+    <span class="grp-h">Dados da página</span>
     <label class="fld">Nome da página<input class="in" data-wf="page_name" value="${esc(m.page_name)}" placeholder="Ex.: My Store, Ristorante Roma"></label>
     <p class="full muted">O agente cria uma Página nova com este nome. Ele não usa uma Página que o perfil já tinha, a não ser que o ID dela esteja em Contas → Página vinculada. Se o perfil já administra uma Página com este nome, a etapa para e pede outro nome.</p>
     ${a?.page?.trim() ? `<p class="full note-box">Esta conta já tem Página vinculada: <code>${esc(a.page)}</code>. O aquecimento vai usar essa Página e não vai criar outra. Para criar uma Página nova, apague o campo Página vinculada em Contas antes de iniciar.</p>` : ''}
     <label class="fld">Categoria<select class="in" data-wf="page_category"><option value="">Selecione...</option>${FB_CATEGORIES.map(c => opt(c.key, c.label, m.page_category)).join('')}</select></label>
-    <label class="fld">Nome do BM<input class="in" data-wf="bm_name" value="${esc(m.bm_name)}" placeholder="Ex.: Agency XYZ"></label>
     <div class="full" style="background:var(--bg);border-radius:8px;padding:12px;font-size:13px;color:var(--muted)">
-      <strong style="color:var(--text)">Cronograma:</strong> ${esc(presets[m.day_total] || '')}
+      <strong style="color:var(--text)">Cronograma:</strong> ${esc(presets[m.day_total] || '')}.
+      Ao terminar, a conta passa para “${LABEL.pronta_bm}”. O agente não cria o BM.
     </div>
     ${m.err ? `<p class="form-err" role="alert">${esc(m.err)}</p>` : ''}
   </div>
@@ -1203,7 +1205,7 @@ function renderAquecimento() {
   const archived = S.warmupPlans.filter(p => !['pending', 'running', 'paused', 'done'].includes(p.status) && !failed.includes(p));
 
   const planRow = (p) => {
-    const phaseLbl = PHASE_LABELS[p.phase] || p.phase;
+    const phaseLbl = phaseLabel(p);
     const pct = p.day_total ? Math.round((p.day_current / p.day_total) * 100) : 0;
     return `<tr>
       <td><button class="lnk" type="button" data-act="open" data-id="${p.account_id}">${esc(p.account_code || '?')} · ${esc(p.account_name || '—')}</button></td>
@@ -1242,7 +1244,7 @@ function renderAquecimento() {
       <thead><tr><th>Conta</th><th>Progresso</th><th>Erro</th><th>Quando</th><th>Ações</th></tr></thead>
       <tbody>${failed.map(p => `<tr>
         <td><button class="lnk" type="button" data-act="open" data-id="${p.account_id}">${esc(p.account_code || '?')}</button><br><small>Plano #${p.id}</small></td>
-        <td>${esc(PHASE_LABELS[p.phase] || p.phase)} · ${esc(failedProgress(p))}<br><small>${esc(failedSummary(p))}</small></td>
+        <td>${esc(phaseLabel(p))} · ${esc(failedProgress(p))}<br><small>${esc(failedSummary(p))}</small></td>
         <td class="late" title="${esc(p.error || '')}">${esc(failureMessage(p.error))}</td>
         <td>${fmtDT(p.failed_at || p.finished_at || p.created_at)}</td>
         <td><div class="row-actions">${historyButton(p)}${recoverButton(p)}</div></td>
@@ -1288,8 +1290,9 @@ function supplierStats() {
       g.priced++;
       g.spent += price;
     }
+    const preparing = ['config', 'aquecendo', 'pronta_bm'].includes(a.status);
     if (a.status === 'pronta' || a.status === 'anunciando') g.ativas++;
-    else if (a.status === 'config' || a.status === 'aquecendo') g.preparo++;
+    else if (preparing) g.preparo++;
     else if (a.status === 'bloqueada') {
       g.bloq++;
       if (price !== null) g.lost += price;
@@ -1298,7 +1301,7 @@ function supplierStats() {
         g.lifeN++;
       }
     } else g.inat++;
-    if (price !== null && a.status !== 'config' && a.status !== 'aquecendo') g.mature += price;
+    if (price !== null && !preparing) g.mature += price;
     g.last = Math.max(g.last, a.created_at);
   };
   for (const a of S.accounts) {

@@ -124,6 +124,8 @@ test('versões publicadas e a correção de fechamento aceitam o sinal periódic
     assert.match(source,/if \(start\.note\) report\.push\(start\.note\);/);
     assert.match(source,/await prepareProxy\(profile\.id, plan\.proxy, request\)/);
     assert.match(source,/await closeBrowserProfile\(plan, local, ads\)/);
+    // O status vai para o AdsPower uma vez por volta, antes da fila de sessões.
+    assert.equal(source.split('  while (running) {\n    try {\n      await syncAdsPowerStatus();\n      await flushPendingReports();\n').length,2);
     assert.match(source,/const profile = browserProfile\(plan\)\.id;/);
     assert.doesNotMatch(source,/start\?automation=1\x60\);\n    const \{ port/);
     assert.equal(patchStop(source,base,fixed,released).source,source);

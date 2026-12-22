@@ -5,7 +5,7 @@ import { expireStalledSessions } from '../src/warmup.js';
 import { fixture } from './helpers/operations-db.js';
 import { createReport } from '../agent/history.mjs';
 import { inspectDocument } from '../agent/navigation.mjs';
-import createBM, { businessId } from '../agent/routines/create-bm.mjs';
+import createBM from '../agent/routines/create-bm.mjs';
 import warmPage, { pageControl, pagePosts, publishState, visibleControls } from '../agent/routines/warm-page.mjs';
 import { categoryLabel, enter, ensureRendering, pageLink, pageRenders, press, write } from '../agent/routines/create-page.mjs';
 import { getCategoryLabels } from '../agent/content.mjs';
@@ -144,59 +144,43 @@ test('token recusado pelo Dolphin aparece como erro de integração, não como s
   await assert.rejects(api('integrations/dolphin',{token:'token-invalido-123'}),{status:502,message:/Unauthenticated/});
 });
 
-test('BM: só o ID numérico na URL confirma a criação',()=>{
-  assert.equal(businessId('https://business.facebook.com/latest/home?business_id=123456789012'),'123456789012');
-  for (const bad of ['https://business.facebook.com/overview','https://business.facebook.com/latest/home?business_id=abc',
-    'https://business.facebook.com/home?business_id=1&business_id=2','https://evil.example/?business_id=123456789',
-    'https://business.facebook.com.evil.org/?business_id=123456789','not a url']) assert.equal(businessId(bad),null);
+test('o operador cria o BM: o agente não abre nem envia nada',async()=>{
+  const report=createReport();
+  const page=new Proxy({},{get:(_,key)=>{throw Error('o agente usou a página: '+String(key));}});
+  assert.equal(await createBM(page,{bm_name:'Agency'},report),null);
+  assert.match(report.serialize()[0].message,/fica com o operador/);
 });
 
-function bmPage({finalUrl,button=true}) {
-  const calls=[];
-  let current='about:blank';
-  return {calls, url:()=>current,
-    async goto(url) { current=url; calls.push(url); return {status:()=>200,request:()=>({redirectChain:()=>[]}),url:()=>current}; },
-    async evaluate(fn) {
-      if (fn===inspectDocument) return {url:current,title:'Business',ready:true};
-      const source=String(fn);
-      if (/criar \(conta/.test(source)) { calls.push('abrir formulário'); return button; }
-      if (/enviar\|submit/.test(source)) { calls.push('enviar'); current=finalUrl; return true; }
-      return [];
-    },
-    async waitForSelector() { return {click:async()=>{}}; },
-    keyboard:{type:async()=>{}}
-  };
-}
-
-test('BM: envio sem ID não é registrado como criado. Sessões seguintes do plano não repetem o envio',async t=>{
-  t.mock.method(globalThis,'setTimeout',fn=>{fn();return 0;});
-  const plan={bm_name:'Agency',account_name:'Conta'};
-  const unconfirmed=createReport();
-  const page=bmPage({finalUrl:'https://business.facebook.com/overview'});
-  assert.equal(await createBM(page,plan,unconfirmed),null);
-  assert.ok(page.calls.includes('enviar'));
-  assert.ok(unconfirmed.serialize().some(e=>e.message==='BM submetido' && e.status==='attempt'));
-  assert.ok(unconfirmed.serialize().some(e=>/sem confirmação do ID/.test(e.message) && e.status==='unverified'));
-
-  const confirmed=bmPage({finalUrl:'https://business.facebook.com/latest/home?business_id=123456789012'});
-  assert.equal(await createBM(confirmed,plan,createReport()),'https://business.facebook.com/latest/home?business_id=123456789012');
-
-  const repeat=bmPage({finalUrl:'https://business.facebook.com/latest/home?business_id=123456789012'});
-  const skipped=createReport();
-  assert.equal(await createBM(repeat,{...plan,bm_attempted:true},skipped),null);
-  assert.deepEqual(repeat.calls,[]);
-  assert.match(skipped.serialize()[0].message,/já foi solicitado em uma sessão anterior/);
+test('os últimos dias voltam ao perfil e nenhum dia pede a criação do BM',async t=>{
+  for (const [total,first] of [[7,7],[14,13],[21,19]]) {
+    const {api,sql,agent,plan}=await setup(t);
+    await api('warmup/plans',{account_id:1,day_total:total,sessions_per_day:1});
+    sql.prepare("UPDATE warmup_plans SET status='running',phase='warm_profile',day_current=?,started_at=1 WHERE id=1").run(first);
+    for (let day=first;day<=total;day++) {
+      assert.deepEqual([(await plan(1)).phase,(await plan(1)).day_current],['warm_profile',day]);
+      // A tela separa o fim do plano dos primeiros dias, que usam a mesma fase.
+      assert.equal((await api('warmup/plans/1')).plan.final_days,true);
+      const result=await agent('session',report(1,day*10,{day}));
+      assert.equal(!!result.done,day===total);
+    }
+    const phases=new Set(sql.prepare('SELECT phase FROM warmup_sessions').all().map(s=>s.phase));
+    assert.deepEqual([...phases],['warm_profile']);
+  }
 });
 
-test('Central informa ao agente quando o BM já foi solicitado neste plano',async t=>{
-  const {api,sql,agent}=await setup(t);
+test('plano que falhou criando o BM volta no mesmo dia, só navegando',async t=>{
+  const {api,sql,agent,plan}=await setup(t);
   await api('warmup/plans',{account_id:1});
-  sql.prepare("UPDATE warmup_plans SET status='running',phase='create_bm',day_current=7,started_at=1 WHERE id=1").run();
-  const next=async()=>(await agent('next')).plans[0];
-  assert.equal((await next()).bm_attempted,false);
-  sql.prepare("INSERT INTO warmup_sessions(plan_id,account_id,day,phase,started_at,activities) VALUES(1,1,7,'create_bm',5,?)")
-    .run(JSON.stringify([{message:'BM submetido',status:'attempt'}]));
-  assert.equal((await next()).bm_attempted,true);
+  sql.exec("UPDATE warmup_plans SET status='failed',phase='create_bm',day_current=7,started_at=1");
+  const add=sql.prepare('INSERT INTO warmup_sessions(plan_id,account_id,day,phase,started_at,error) VALUES(1,1,?,?,?,?)');
+  // Sete sessões concluídas: pela conta, seria o dia 4, também de perfil.
+  for (let i=0;i<7;i++) add.run(1+i,i<4?'warm_profile':'create_page',i+1,null);
+  add.run(7,'create_bm',20,'Falhou');
+  await api('warmup/plans/1/resume',{});
+  assert.deepEqual([(await plan(1)).phase,(await plan(1)).day_current],['warm_profile',7]);
+  const next=(await agent('next')).plans[0];
+  assert.equal(next.phase,'warm_profile');
+  assert.ok(!('bm_attempted' in next) && !('bm_name' in next) && !('fb_email' in next));
 });
 
 // Página como no print da FB-001: sem botão “Criar publicação”. O editor abre

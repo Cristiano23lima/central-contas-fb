@@ -101,7 +101,8 @@ export function patchStop(installed, original, fixed, released = fixed) {
   const loop = '  while (running) {\n    try {\n';
   const old = loop+'      await heartbeat();\n';
   const flush = '      await flushPendingReports();\n';
-  change('envio pendente',old,loop+flush,old+flush);
+  const sync = target.match(/^      await syncAdsPowerStatus\(\);\n/m)?.[0] ?? '';
+  change('envio pendente',old,loop+sync+flush,[old+flush,loop+flush]);
   if (single) {
     change('fila individual','if (plan) {\n        await runSession(plan);',
       'if (running && plan && !pendingReports.has(plan.id)) {\n        await runSession(plan);');

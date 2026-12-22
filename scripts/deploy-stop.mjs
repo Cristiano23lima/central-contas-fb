@@ -38,11 +38,12 @@ const pageRoutines = {
     // Com o marcador da categoria, antes da espera pelo envio (commit 8b6b080), instalada na VPS em 21/12/2026.
     'b3b546d7e6b8adc147ec2f4d78171f90a8c479aae0c7d5c2ae59c3d4ac5fe168'
   ],
-  // Versões de 868521f e de 5815b34. A nova exige o ID do BM na URL e não
-  // repete o envio. Usa navigation.mjs, atualizado no mesmo pacote.
+  // Versões de 868521f e de 5815b34, e a instalada na VPS em 21/12/2026.
+  // A nova não cria nada: o BM fica com o operador.
   'agent/routines/create-bm.mjs': [
     '2e5828559b2e6a1a6cb68dedeb4ca0ab62b443b09fda402b3869003c0bf82ac2',
-    '94faf73837af3cbd362e7fcec8ff55d11e1d2c7e7fee26d35b6d3520809f27ef'
+    '94faf73837af3cbd362e7fcec8ff55d11e1d2c7e7fee26d35b6d3520809f27ef',
+    '64fd6c31bd2f0d57c2a4fb0073dd009031d3e115ec22aebf5b2416b868e46269'
   ]
 };
 const pageFiles = Object.entries(pageRoutines).map(([file,known])=>({
