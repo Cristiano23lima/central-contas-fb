@@ -69,6 +69,8 @@ function facebook(t, options = {}) {
         el('div', {}, button('Trocar agora', become(pageIdFb))))] : []),
       ...(onPage && !asPerson ? [
         button('Ver mais opções de configurações de perfil', () => {
+          // Clique perdido: a tela acabou de abrir e ainda não responde.
+          if (state.late === 'click') { state.late = null; return; }
           state.more = true;
           if (state.late === 'search') { state.late = null; state.more = false; state.notices = ['push']; }
         }),
@@ -259,12 +261,12 @@ test('janela coberta ou minimizada: a sessão inteira segue pelo documento, sem 
   assert.deepEqual(fb.report.serialize().filter(e => ['failed_recovery', 'unverified', 'error'].includes(e.status)), []);
 });
 
-test('aviso atrasado que fecha o menu: a pesquisa e a volta recomeçam uma vez', async t => {
-  for (const late of ['search', 'menu']) {
+test('aviso atrasado que fecha o menu, ou clique perdido: a pesquisa e a volta recomeçam uma vez', async t => {
+  for (const [late, notices] of [['search', 1], ['menu', 1], ['click', 0]]) {
     await t.test(late, async t => {
       const fb = facebook(t, { late, firstSwitch: false });
       assert.equal(await fb.run(), 'publication');
-      assert.equal(fb.steps.filter(s => s === 'fechar push').length, 1);
+      assert.equal(fb.steps.filter(s => s === 'fechar push').length, notices);
       assert.equal(fb.steps.filter(s => s.startsWith('pesquisar')).length, 1);
       assert.equal(fb.steps.filter(s => s === 'postar').length, 1);
       assert.ok(fb.messages().includes('Pesquisa dentro da Página · Shopping & retail'));

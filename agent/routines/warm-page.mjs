@@ -455,17 +455,18 @@ async function element(page,action,proof,timeout=5000) {
   return el;
 }
 
-// O pedido de notificações surge segundos depois da troca de perfil e fecha o
-// menu que estava aberto (visto no AdsPower, FB-007, 22/12/2026). Fechado o
-// aviso, a pesquisa recomeça uma vez. Um aviso preso some ao reabrir a Página.
+// Logo depois de abrir, a Página ainda ignora cliques, e o pedido de
+// notificações surge segundos depois e fecha o menu que estava aberto (vistos
+// no AdsPower, FB-007, 22/12/2026). Espere a tela assentar e, se falhar,
+// recomece uma vez. Um aviso preso some ao reabrir a Página.
 async function search(page, proof, term, report) {
+  await pause(3000);
   try {
     await searchOnce(page,proof,term,report);
   } catch (error) {
-    const closed = await dismissNotices(page,proof,report);
-    if (await notice(page,proof)) {
-      if (!await visitPage(page,pageLink(proof.id),report,'Reabrir a Página para sair do aviso',1000,pageRenderWait)) throw error;
-    } else if (!closed) throw error;
+    await dismissNotices(page,proof,report);
+    if (await notice(page,proof) &&
+        !await visitPage(page,pageLink(proof.id),report,'Reabrir a Página para sair do aviso',1000,pageRenderWait)) throw error;
     await searchOnce(page,proof,term,report);
   }
 }
