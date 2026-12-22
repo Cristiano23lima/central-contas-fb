@@ -94,7 +94,7 @@ export function showHistory(id, { plans, api, esc, fmtDT, phases, icons }) {
     ];
     return `<section class="log-proof" aria-label="Resumo da navegação">
       <dl>${metrics.map(([name, count, tone]) => `<div><dt>${name}</dt><dd class="${tone}">${count}</dd></div>`).join('')}</dl>
-      ${accessWarning ? '<p class="review">Possível tela de acesso ou verificação do Facebook. Confira o perfil no Dolphin antes de retomar.</p>' : ''}
+      ${accessWarning ? '<p class="review">Possível tela de acesso ou verificação do Facebook. Confira o perfil da conta antes de retomar.</p>' : ''}
       ${!facebook ? '<p>Nenhum carregamento do Facebook foi confirmado.</p>' : ''}
       ${sites.length ? `<p>Sites carregados · ${sites.map(esc).join(', ')}</p>` : ''}
     </section>`;
@@ -132,7 +132,7 @@ export function showHistory(id, { plans, api, esc, fmtDT, phases, icons }) {
         <small>${fmtDT(s.started_at)} · ${duration(s.duration_ms)} · ${events.length} ${events.length === 1 ? 'registro' : 'registros'}</small></span>
         <b class="log-badge ${s.error ? 'late' : issues || skipped ? 'review' : ''}">${badge}</b></summary>
       ${s.error ? `<p class="late">${esc(failureMessage(s.error))}</p>` : ''}
-      ${missingPage && !s.error ? '<p class="review">Esta sessão não registrou a verificação do ID e do acesso à Página. Confira as Páginas gerenciadas no Dolphin antes de criar outra.</p>' : ''}
+      ${missingPage && !s.error ? '<p class="review">Esta sessão não registrou a verificação do ID e do acesso à Página. Confira as Páginas gerenciadas no perfil da conta antes de criar outra.</p>' : ''}
       ${skipped ? `<p class="review">${skipped === 1 ? '1 etapa opcional ignorada' : skipped + ' etapas opcionais ignoradas'} por falha recuperável.</p>` : ''}
       ${events.length ? `${summary(events)}<ol class="hist">${events.map(eventRow).join('')}</ol>` : '<p>Sem atividades detalhadas.</p>'}
     </details>`;

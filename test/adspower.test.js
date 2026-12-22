@@ -175,6 +175,18 @@ test('fechamento pelo AdsPower entra no relatório e a falha vira erro da sessã
   assert.match(sent[1].error, /^Fechamento não confirmado pelo AdsPower/);
   await finishSession(session(13, false), never('Dolphin'), send, never('AdsPower'));
   assert.equal(sent[2].error, 'Abertura do perfil não confirmada. Confira o AdsPower na VPS.');
+
+  // Um aviso para conferir no Dolphin abriria o mesmo login em dois navegadores.
+  const failed = plan => {
+    const report = createReport();
+    report.push('A aba do Dolphin não está sendo exibida.', 'diagnostic');
+    return { plan, report, sessionStart: 1000 + plan.id, error: 'Confira “Suas Páginas” no Dolphin antes de retomar.', browser: null, opened: true };
+  };
+  await finishSession(failed({ ...adsPlan, id: 14 }), never('Dolphin'), send, async () => ({ code: 0 }));
+  assert.equal(sent[3].error, 'Confira “Suas Páginas” no AdsPower antes de retomar.');
+  assert.equal(sent[3].activities[0].message, 'A aba do AdsPower não está sendo exibida.');
+  await finishSession(failed({ id: 15, code: 'FB-021', dolphin_profile_id: '71' }), async () => ({ success: true }), send, never('AdsPower'));
+  assert.equal(sent[4].error, 'Confira “Suas Páginas” no Dolphin antes de retomar.');
 });
 
 test('API local do AdsPower: chave no cabeçalho, recusa explicada e um segundo entre as chamadas', async t => {

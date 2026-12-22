@@ -80,7 +80,7 @@ test('dialog renders sessions, refresh, empty and error states', async t => {
     {message:'ERRO: '+timeout}
   ];
   await parts['.btn'].onclick();
-  for (const text of ['Falhas de visita','O navegador demorou','Detalhes técnicos',timeout,'Confira o perfil no Dolphin antes de retomar']) {
+  for (const text of ['Falhas de visita','O navegador demorou','Detalhes técnicos',timeout,'Confira o perfil da conta antes de retomar']) {
     assert.ok(body.innerHTML.includes(text),text);
   }
   response.sessions[0].error=null;

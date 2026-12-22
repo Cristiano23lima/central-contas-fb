@@ -246,6 +246,12 @@ export async function closeBrowserProfile(plan, local = dolphinApi, ads = adsPow
   return result;
 }
 
+// As rotinas citam o Dolphin. Numa conta do AdsPower, seguir esse aviso
+// deixaria o mesmo login aberto em dois navegadores.
+function forBrowser(texts, name) {
+  return name === 'Dolphin' ? texts : JSON.parse(JSON.stringify(texts).replaceAll('Dolphin', name));
+}
+
 export async function finishSession({ plan, report, sessionStart, error, browser, opened },
   local = dolphinApi, send = centralApi, ads = adsPowerApi) {
   if (browser) {
@@ -269,8 +275,8 @@ export async function finishSession({ plan, report, sessionStart, error, browser
   const result = await sendSessionReport({
     plan_id: plan.id, day: plan.day_current, phase: plan.phase,
     page_proof: plan.page_proof,
-    duration_ms: finished - sessionStart, activities: report.serialize(),
-    error, started_at: sessionStart, finished_at: finished
+    duration_ms: finished - sessionStart, ...forBrowser({ activities: report.serialize(), error }, name),
+    started_at: sessionStart, finished_at: finished
   }, send);
   if (result) {
     const state = error || result.failed ? 'Sessão com falha' : result.done ? 'Plano concluído' : 'Sessão registrada';
